@@ -134,8 +134,9 @@ export function renderProvisionPage(): string {
     <input type="number" id="active_end_hour" min="0" max="23">
   </div>
   <div class="row">
-    <label>Timezone Offset (minutes from UTC)</label>
-    <input type="number" id="timezone_offset_minutes" min="-720" max="840">
+    <label>Timezone</label>
+    <select id="timezone_offset_minutes"></select>
+    <div class="hint">Daylight saving time isn't tracked on the frame: re-save this when your clocks change.</div>
   </div>
 
   <div class="inline-form">

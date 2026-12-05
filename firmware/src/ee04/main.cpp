@@ -67,6 +67,7 @@ void loop() {
 #include "ota_health.h"
 #include "version.h"
 #include "device_app.h"
+#include "setup_screen.h"
 
 SixColor73Display display;
 ConfigManager configManager;
@@ -96,14 +97,8 @@ void showConfigModeScreen() {
     String mac = DeviceApp::getMACAddressClean();
     mac.toUpperCase();
 
-    display.clear(SixColor73::WHITE);
-    display.drawStringPortrait(20, 20, "E-INK SETUP MODE", SixColor73::BLACK, 3);
-    display.drawStringPortrait(20, 100, "CONNECT VIA BLUETOOTH TO", SixColor73::BLACK, 2);
-    display.drawStringPortrait(20, 130, "DEVICE NAME: EINK-SETUP", SixColor73::BLACK, 2);
-    display.drawStringPortrait(20, 170, "THEN OPEN /PROVISION FROM", SixColor73::BLACK, 2);
-    display.drawStringPortrait(20, 200, "CHROME OR EDGE (NOT SAFARI)", SixColor73::BLACK, 2);
-    display.drawStringPortrait(20, 240, "MAC:", SixColor73::BLACK, 2);
-    display.drawStringPortrait(20, 270, mac, SixColor73::BLACK, 3);
+    SetupScreen::draw<SixColor73Display, true>(display, DISPLAY_HEIGHT, DISPLAY_WIDTH, mac,
+                                                {SixColor73::WHITE, SixColor73::BLACK, SixColor73::BLUE, SixColor73::RED});
     display.refresh();
 }
 

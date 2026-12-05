@@ -25,6 +25,7 @@
  * this to the polyfill only — no telemetry calls fire without one.
  */
 import "@beacio/core/auto";
+import { populateTimezoneSelect, selectedOffsetMinutes } from "./timezones";
 
 export {};
 
@@ -151,7 +152,12 @@ function applyInfo(info: any) {
   el<HTMLInputElement>("sleep_minutes").value = info.sleep_minutes || "";
   el<HTMLInputElement>("active_start_hour").value = info.active_start_hour ?? "";
   el<HTMLInputElement>("active_end_hour").value = info.active_end_hour ?? "";
-  el<HTMLInputElement>("timezone_offset_minutes").value = info.timezone_offset_minutes ?? "";
+  // info.timezone_offset_minutes is a string from BLE JSON ("" / absent when unset).
+  const storedTz = info.timezone_offset_minutes;
+  populateTimezoneSelect(
+    el<HTMLSelectElement>("timezone_offset_minutes"),
+    storedTz === undefined || storedTz === null || storedTz === "" ? null : Number(storedTz)
+  );
 
   if (info.state === "saved_rebooting") {
     showMessage("Saved! The device is rebooting and will connect to your WiFi shortly.", "success");
@@ -370,7 +376,7 @@ el("save-btn").addEventListener("click", async () => {
   const sleepMinutes = Number(el<HTMLInputElement>("sleep_minutes").value);
   const startHour = Number(el<HTMLInputElement>("active_start_hour").value);
   const endHour = Number(el<HTMLInputElement>("active_end_hour").value);
-  const tzOffset = Number(el<HTMLInputElement>("timezone_offset_minutes").value);
+  const tzOffset = selectedOffsetMinutes(el<HTMLSelectElement>("timezone_offset_minutes"));
 
   const config: any = {
     wifi_ssid: wifiSsid,
@@ -423,7 +429,7 @@ el("save-btn").addEventListener("click", async () => {
     return;
   }
   if (!Number.isInteger(tzOffset) || tzOffset < -720 || tzOffset > 840) {
-    showMessage("Timezone offset must be a whole number between -720 and 840 minutes.", "error");
+    showMessage("Please choose a timezone.", "error");
     return;
   }
 

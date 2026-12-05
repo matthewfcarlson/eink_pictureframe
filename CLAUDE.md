@@ -113,11 +113,20 @@ Blue `0x05`, Green `0x06`.
 WiFi credentials and server settings are provisioned over Bluetooth LE, not
 flashed in — there's no on-device HTTP config server. Hold Button 1 (GPIO2)
 at boot, or just power on an unprovisioned device (empty SSID auto-enters
-config mode); device advertises as `EInk-Setup`. From Chrome/Edge (desktop or
+config mode); device advertises as `EInk-Setup`. The out-of-box screen
+(`lib/common/setup_screen.h`, shared by all boards) is a welcome card with a
+decorative QR for `eink.matthewc.dev/provision` (round dots, rounded blue
+finders, red heart in a cleared centre, corners trimmed - spending the spare
+ECC-H capacity on looks); the matrix is precomputed into
+`lib/common/setup_qr.h` by `firmware/tools/gen_setup_qr.mjs` (rerun it if the
+URL changes) so no encoder runs on-device. After changing the look, render
+the screen on the host and run `tools/verify_setup_qr.mjs` (jsQR) to prove
+it still decodes. From Chrome/Edge (desktop or
 Android — Web Bluetooth isn't in Safari/iOS), open the Worker's `/provision`
 page and connect. Exchanges WiFi SSID/password, server host/port/HTTPS flag,
 image path, refresh interval, active hours, and a fixed UTC offset (no DST
-awareness) as JSON over a custom GATT service
+awareness; the UIs pick a named timezone via `client/timezones.ts` and store only its
+current offset) as JSON over a custom GATT service
 (schema in `ble_provisioning.h`; browser side in `worker/src/provision-ui.ts`).
 Characteristics are unencrypted — Web Bluetooth can't trigger BLE bonding —
 so the WiFi password crosses the air in the clear during the brief

@@ -38,6 +38,7 @@ import { DEFAULT_CROP, decodeToBoardBuffer, resizeForStorage, type CropParams } 
 import { PIPELINE_DITHER_NAME, computeHash16, enhanceAndDither, packToNibbles } from "../lib/dither";
 import { BOARD_IDS, DEFAULT_BOARD_ID, IMAGE_PIPELINE_VERSION, type BoardId } from "../lib/media-constants";
 import { compressPackedForUpload } from "./compress";
+import { populateTimezoneSelect, selectedOffsetMinutes } from "./timezones";
 import { makeCroppedSourceJpeg, makeThumbnailJpeg } from "./thumbnail";
 import { renderDisplayPreview } from "./display-preview";
 import { localKeystoreGet, localKeystoreSet } from "./keystore";
@@ -1061,6 +1062,9 @@ async function openScheduleModal(mac: string) {
   try {
     const result = await apiFetch("/admin/schedule/" + encodeURIComponent(mac));
     content.innerHTML = scheduleFormHtml(mac, result.override);
+    const tzSelect = el<HTMLSelectElement>("sched-tz-" + encodeURIComponent(mac));
+    const storedTz = result.override?.timezone_offset_minutes;
+    populateTimezoneSelect(tzSelect, typeof storedTz === "number" ? storedTz : null);
   } catch (err: any) {
     content.innerHTML = '<p class="hint">Failed to load schedule: ' + escapeHtml(err.message) + "</p>";
   }
@@ -1269,7 +1273,7 @@ function scheduleFormHtml(target: string, override: any): string {
       '<div class="row"><label>Refresh (min)</label><input type="number" min="1" max="1440" id="sched-refresh-' + encodeURIComponent(target) + '" value="' + (v.refresh_interval_minutes ?? 60) + '"></div>' +
       '<div class="row"><label>Active start hr</label><input type="number" min="0" max="23" id="sched-start-' + encodeURIComponent(target) + '" value="' + (v.active_start_hour ?? 8) + '"></div>' +
       '<div class="row"><label>Active end hr</label><input type="number" min="0" max="23" id="sched-end-' + encodeURIComponent(target) + '" value="' + (v.active_end_hour ?? 20) + '"></div>' +
-      '<div class="row"><label>TZ offset (min)</label><input type="number" min="-720" max="840" id="sched-tz-' + encodeURIComponent(target) + '" value="' + (v.timezone_offset_minutes ?? 0) + '"></div>' +
+      '<div class="row"><label>Timezone</label><select id="sched-tz-' + encodeURIComponent(target) + '"></select></div>' +
     "</div>" +
     '<div class="inline-form" style="margin-top:10px;">' +
       '<button onclick="saveSchedule(' + jsArg(target) + ')">Save</button>' +
@@ -1284,7 +1288,7 @@ async function saveSchedule(target: string) {
     refresh_interval_minutes: Number(el<HTMLInputElement>("sched-refresh-" + target).value),
     active_start_hour: Number(el<HTMLInputElement>("sched-start-" + target).value),
     active_end_hour: Number(el<HTMLInputElement>("sched-end-" + target).value),
-    timezone_offset_minutes: Number(el<HTMLInputElement>("sched-tz-" + target).value),
+    timezone_offset_minutes: selectedOffsetMinutes(el<HTMLSelectElement>("sched-tz-" + target)),
   };
   try {
     await apiFetch("/admin/schedule/" + encodeURIComponent(target), {

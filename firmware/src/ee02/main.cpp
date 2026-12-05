@@ -6,6 +6,7 @@
 #include "ota_health.h"
 #include "version.h"
 #include "device_app.h"
+#include "setup_screen.h"
 
 // Global instances
 Spectra6Display display;
@@ -38,14 +39,8 @@ void showConfigModeScreen() {
     String mac = DeviceApp::getMACAddressClean();
     mac.toUpperCase();
 
-    display.clear(Spectra6Color::WHITE);
-    display.drawStringPortrait(40, 40, "E-INK SETUP MODE", Spectra6Color::BLACK, 6);
-    display.drawStringPortrait(40, 200, "CONNECT VIA BLUETOOTH TO", Spectra6Color::BLACK, 4);
-    display.drawStringPortrait(40, 260, "DEVICE NAME: EINK-SETUP", Spectra6Color::BLACK, 4);
-    display.drawStringPortrait(40, 340, "THEN OPEN /PROVISION FROM", Spectra6Color::BLACK, 4);
-    display.drawStringPortrait(40, 400, "CHROME OR EDGE (NOT SAFARI)", Spectra6Color::BLACK, 4);
-    display.drawStringPortrait(40, 480, "MAC:", Spectra6Color::BLACK, 4);
-    display.drawStringPortrait(40, 540, mac, Spectra6Color::BLACK, 5);
+    SetupScreen::draw<Spectra6Display, true>(display, DISPLAY_HEIGHT, DISPLAY_WIDTH, mac,
+                                              {Spectra6Color::WHITE, Spectra6Color::BLACK, Spectra6Color::BLUE, Spectra6Color::RED});
     display.refresh();
 }
 
