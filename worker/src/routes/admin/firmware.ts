@@ -1,7 +1,13 @@
 import type { Hono } from "hono";
 import type { Env } from "../../types";
 import { requireAdmin } from "../../lib/admin-middleware";
-import { fetchLatestGitHubRelease, resolveBoardAsset, downloadFirmwareAsset, KNOWN_BOARDS } from "../../lib/github-release";
+import {
+  fetchLatestGitHubRelease,
+  resolveBoardAsset,
+  downloadFirmwareAsset,
+  downloadFirmwareSignature,
+  KNOWN_BOARDS,
+} from "../../lib/github-release";
 import type { GitHubRelease } from "../../lib/github-release";
 import { computeSha256Hex, putFirmwareBinary } from "../../lib/firmware-store";
 import { invalidateFirmwareTargetCache, type FirmwareChannel } from "../../lib/firmware-target";
@@ -38,15 +44,26 @@ async function syncBoardRelease(
     .first();
   if (existing) return { version: latest.version, isNew: false };
 
+  // A frame only installs a release signed with the maintainer's OTA key
+  // (firmware/tools/fw_sign.mjs, signed in CI), so a release with no signature
+  // asset is useless to it - and cataloging it would just hand every `stable`
+  // device an offer it must refuse. Leave it out (as if the board had no asset
+  // in this release) so devices simply stay put until a signed one lands.
+  if (!latest.signatureUrl) {
+    console.warn(`Firmware release ${latest.tag} has no ${board} signature asset - not cataloging it`);
+    return null;
+  }
+  const signature = await downloadFirmwareSignature(latest.signatureUrl);
+
   const bytes = await downloadFirmwareAsset(env, latest.downloadUrl);
   const sha256 = await computeSha256Hex(bytes);
 
   await putFirmwareBinary(env, board, latest.version, bytes);
   await env.DB.prepare(
-    `INSERT INTO firmware_releases (board, version, tag, sha256, size_bytes, source_url, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO firmware_releases (board, version, tag, sha256, size_bytes, source_url, created_at, signature)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(board, latest.version, latest.tag, sha256, bytes.byteLength, latest.downloadUrl, Math.floor(Date.now() / 1000))
+    .bind(board, latest.version, latest.tag, sha256, bytes.byteLength, latest.downloadUrl, Math.floor(Date.now() / 1000), signature)
     .run();
 
   return { version: latest.version, isNew: true };

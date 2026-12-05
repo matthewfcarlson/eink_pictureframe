@@ -15,7 +15,17 @@ describe("resolveBoardAsset", () => {
       tag: "v1.2.3",
       downloadUrl: "https://example/ee02.bin",
       size: 123,
+      signatureUrl: null, // no .sig asset: uncatalogable, see syncBoardRelease
     });
+  });
+
+  it("finds the detached OTA signature asset next to the binary", () => {
+    const rel = release([
+      { name: "firmware-ee02-13in3.bin", browser_download_url: "https://example/ee02.bin", size: 123 },
+      { name: "firmware-ee02-13in3.bin.sig", browser_download_url: "https://example/ee02.bin.sig", size: 88 },
+      { name: "firmware-ee04-7in3.bin.sig", browser_download_url: "https://example/ee04.bin.sig", size: 88 },
+    ]);
+    expect(resolveBoardAsset(rel, "ee02-13in3")?.signatureUrl).toBe("https://example/ee02.bin.sig");
   });
 
   it("returns null when this release doesn't include the given board's asset yet", () => {

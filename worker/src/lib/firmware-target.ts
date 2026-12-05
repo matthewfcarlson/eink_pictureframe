@@ -9,6 +9,8 @@ export type FirmwareChannel = "stable" | "beta";
 export interface ResolvedFirmware {
   version: string;
   sha256: string;
+  /** base64 OTA signature (migrations/0031) - the frame refuses the offer without a valid one. */
+  signature: string;
 }
 
 /** Exact override row for `target` (or null), cached in KV, backed by D1. Same
@@ -37,10 +39,12 @@ export async function invalidateFirmwareTargetCache(env: Env, target: string): P
  *  pinned version (see routes/admin/firmware.ts's syncLatestFirmwareRelease). */
 async function resolveLatestRelease(env: Env, board: string): Promise<ResolvedFirmware | null> {
   const row = await env.DB.prepare(
-    "SELECT version, sha256 FROM firmware_releases WHERE board = ? ORDER BY created_at DESC LIMIT 1"
+    // Only signed releases (signature IS NOT NULL): one cataloged before signing
+    // existed can't be installed by a frame that verifies, so it isn't offered.
+    "SELECT version, sha256, signature FROM firmware_releases WHERE board = ? AND signature IS NOT NULL ORDER BY created_at DESC LIMIT 1"
   )
     .bind(board)
-    .first<{ version: string; sha256: string }>();
+    .first<{ version: string; sha256: string; signature: string }>();
   return row ?? null;
 }
 

@@ -3,6 +3,7 @@ import { DEFAULT_DEVICE_KEY, type Env } from "../types";
 import { normalizeMac } from "../lib/mac";
 import { recordDeviceSeen, resolveDeviceKey } from "../lib/auth-device";
 import { verifyDeviceSignature } from "../lib/device-signature";
+import { RESPONSE_SIGNATURE_HEADER, signConfigResponse } from "../lib/response-signature";
 import { resolveScheduleConfig } from "../lib/schedule";
 import { resolveFirmwareTarget } from "../lib/firmware-target";
 import { getBucketKeysForDevice } from "../lib/bucket-keys";
@@ -107,8 +108,15 @@ export function registerDeviceConfigRoute(app: Hono<{ Bindings: Env }>) {
     const { config, source } = await resolveScheduleConfig(c.env, deviceKey);
     const resolvedFirmware = reportedBoard ? await resolveFirmwareTarget(c.env, deviceKey, reportedBoard) : null;
 
-    const firmware: { firmware_version: string; firmware_sha256: string } | Record<string, never> = resolvedFirmware
-      ? { firmware_version: resolvedFirmware.version, firmware_sha256: resolvedFirmware.sha256 }
+    const firmware:
+      | { firmware_version: string; firmware_sha256: string; firmware_signature: string }
+      | Record<string, never> = resolvedFirmware
+      ? {
+          firmware_version: resolvedFirmware.version,
+          firmware_sha256: resolvedFirmware.sha256,
+          // Signed in CI; the frame verifies it against the key compiled into it.
+          firmware_signature: resolvedFirmware.signature,
+        }
       : {};
 
     // Wrapped bucket keys this device already has an assignment for — see
@@ -132,7 +140,7 @@ export function registerDeviceConfigRoute(app: Hono<{ Bindings: Env }>) {
           }))
         : undefined;
 
-    return c.json({
+    const body = JSON.stringify({
       device_id: deviceKey,
       server_time_epoch: Math.floor(Date.now() / 1000),
       config_source: source,
@@ -140,5 +148,16 @@ export function registerDeviceConfigRoute(app: Hono<{ Bindings: Env }>) {
       ...firmware,
       ...(bucketKeys ? { bucket_keys: bucketKeys } : {}),
     });
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    // A registered device (signature already verified above) gets the exact
+    // body bytes signed with its own secret, bound to this request's nonce -
+    // see lib/response-signature.ts. Serialised by hand rather than c.json()
+    // precisely so the bytes signed are the bytes sent.
+    const requestNonce = c.req.header("X-Device-Nonce");
+    if (deviceKey !== DEFAULT_DEVICE_KEY && macHeader && requestNonce) {
+      const lookup = await resolveDeviceKey(c.env, normalizeMac(macHeader));
+      if (lookup.secret) headers[RESPONSE_SIGNATURE_HEADER] = await signConfigResponse(lookup.secret, requestNonce, body);
+    }
+    return new Response(body, { status: 200, headers });
   });
 }

@@ -64,8 +64,13 @@ inline int mbedtls_mpi_read_binary(mbedtls_mpi* X, const uint8_t* buf, size_t bu
     return 0;
 }
 inline int mbedtls_mpi_write_binary(const mbedtls_mpi* X, uint8_t* buf, size_t buflen) {
-    if (X->blob.size() != buflen) return MBEDTLS_ERR_ECP_BAD_INPUT_DATA;
-    memcpy(buf, X->blob.data(), buflen);
+    // Like real mbedtls: big-endian, left-padded with zeros when the buffer is
+    // larger than the value's minimal length, an error when it is smaller.
+    // (This used to demand an exact match, which hid the leading-zero-byte
+    // ECDH case from the simulator entirely.)
+    if (X->blob.size() > buflen) return MBEDTLS_ERR_ECP_BAD_INPUT_DATA;
+    memset(buf, 0, buflen - X->blob.size());
+    memcpy(buf + (buflen - X->blob.size()), X->blob.data(), X->blob.size());
     return 0;
 }
 

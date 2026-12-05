@@ -266,6 +266,20 @@ CREATE TABLE credentials (
 );
 CREATE INDEX idx_credentials_user_id ON credentials(user_id);
 
+-- PRF-wrapped copies of the sharing private key, several per credential (see
+-- migrations/0030). credentials.wrapped_sharing_key/wrap_nonce above are legacy:
+-- no longer read or written.
+CREATE TABLE credential_wraps (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  credential_id       TEXT    NOT NULL REFERENCES credentials(id) ON DELETE CASCADE,
+  user_id             TEXT    NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  wrapped_sharing_key TEXT    NOT NULL,
+  wrap_nonce          TEXT    NOT NULL,
+  created_at          INTEGER NOT NULL,
+  UNIQUE (credential_id, wrapped_sharing_key)
+);
+CREATE INDEX idx_credential_wraps_credential ON credential_wraps(credential_id);
+
 -- Per-login bearer-token sessions (see migrations/0023_user_sessions.sql) —
 -- replaces the old users.api_key_hash single-key model. One row per passkey
 -- ceremony (registration or login), so multiple browsers/devices stay logged
@@ -297,6 +311,7 @@ CREATE TABLE firmware_releases (
   size_bytes  INTEGER NOT NULL,
   source_url  TEXT NOT NULL,   -- GitHub release asset download URL, for reference/debugging
   created_at  INTEGER NOT NULL,
+  signature   TEXT,            -- base64 ECDSA P-256 r||s over eink-fw-v1|board|version|sha256 (0031); NULL = unsigned, never offered
   PRIMARY KEY (board, version)
 );
 

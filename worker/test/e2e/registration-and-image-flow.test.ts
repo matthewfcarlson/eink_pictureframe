@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -317,5 +318,33 @@ describe("simulator e2e: one bucket serves both EE02 and EE04 devices", () => {
     //    images row before its image_variants children.
     await admin.deleteBucket(bucketId);
     expect((await admin.getBuckets()).find((b) => b.id === bucketId)).toBeUndefined();
+
+    // 9. Removing a frame from its account. Response authentication
+    //    (lib/response-signature.ts): once registered, a frame ignores any
+    //    /device_config the Worker didn't sign with its secret. After the
+    //    removal the Worker no longer holds that secret, so every answer is the
+    //    unsigned "default" one - which the frame refuses to act on (otherwise a
+    //    man in the middle could flip it to "unregistered" and make it resend
+    //    its secret). Three such wakes in a row send it back to config mode,
+    //    where /provision (BLE) can claim it again.
+    await admin.deleteDevice(ee04Claim.mac);
+    const removedWakes = [1, 2].map((i) =>
+      runSimulatorOnce({ board: "ee04", server: wrangler.baseUrl, exportPath: path.join(workDir, `ee04-removed-wake${i}.jpg`) }).stdout
+    );
+    // The third wake enters config mode, which (like a real frame) never
+    // returns, so run it directly with a short timeout instead of through
+    // runSimulatorOnce. The simulator's SIGINT handler exits without flushing
+    // its piped stdout, so its log is unreadable here; what IS observable is
+    // that a normal wake finishes in a few seconds, while this one sat in the
+    // config-mode loop until stopped.
+    const started = Date.now();
+    spawnSync(
+      path.resolve(__dirname, "../../../firmware/simulator/sim-ee04"),
+      ["--server", wrangler.baseUrl, "--export", path.join(workDir, "ee04-removed-wake3.jpg"), "--active-start", "0", "--active-end", "23"],
+      { cwd: path.resolve(__dirname, "../../../firmware/simulator"), encoding: "utf8", timeout: 15_000, killSignal: "SIGINT" }
+    );
+    expect(Date.now() - started, "third wake should block in config mode, not complete").toBeGreaterThan(14_000);
+    expect(removedWakes[0]).toContain("unsigned or its signature is invalid");
+    expect(removedWakes[1]).toContain("unsigned or its signature is invalid");
   });
 });

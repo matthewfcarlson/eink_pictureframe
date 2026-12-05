@@ -23,7 +23,7 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function hmacHex(secretHex: string, message: string): Promise<string> {
+export async function hmacHex(secretHex: string, message: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
     hexToBytes(secretHex),

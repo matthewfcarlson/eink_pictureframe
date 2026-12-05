@@ -41,7 +41,9 @@
 // order must not be swapped back without re-checking the simulator build.
 #include <mbedtls/ecp.h>
 #include <mbedtls/ecdh.h>
+#include <mbedtls/ecdsa.h>
 #include <mbedtls/gcm.h>
+#include "ota_signing_key.h"
 #include <ArduinoJson.h>
 #include <sys/time.h>
 #include <time.h>
@@ -60,7 +62,11 @@
 // anything. A device can subscribe to more than one bucket at once — see
 // worker/src/db/schema.sql's device_buckets — so this is a small fixed array,
 // not a single key.
-#define MAX_BUCKET_KEYS 8
+// Sized for the Worker's MAX_BUCKETS_PER_DEVICE (16, worker/src/lib/bucket-keys.ts)
+// plus headroom for the old+new wrap of a bucket mid-key-rotation. Each slot is
+// ~50 bytes of RAM; the bigger cost is the /device_config JSON (~250 bytes per
+// wrap) held in memory while TLS is up, which is what bounds this on EE04.
+#define MAX_BUCKET_KEYS 24
 #define BUCKET_KEY_BYTES 32
 
 #ifndef IMAGE_INITIAL_RESPONSE_TIMEOUT_MS
@@ -107,6 +113,7 @@ struct BucketKey {
 struct RunState {
     String firmwareTargetVersion;
     String firmwareTargetSha256;
+    String firmwareTargetSignature;  // base64 r||s, over (board, version, sha256) - see verifyFirmwareSignature()
     float batteryVoltage = -1.0;
     // Unwrapped fresh every wake by unwrapBucketKeys() (called from
     // syncRemoteConfigAndTime()) — never persisted, same as everything else
@@ -412,9 +419,22 @@ inline bool unwrapBucketKey(ConfigManager& configManager, const String& ephemera
         mbedtls_mpi_read_binary(&d, privBuf, privLen) == 0 &&
         mbedtls_ecp_point_read_binary(&grp, &ephemeralQ, ephemeralPub, sizeof(ephemeralPub)) == 0 &&
         mbedtls_ecdh_compute_shared(&grp, &z, &ephemeralQ, &d, esp32RandomForMbedtls, nullptr) == 0 &&
-        mbedtls_mpi_size(&z) == BUCKET_KEY_BYTES) {
+        mbedtls_mpi_size(&z) <= BUCKET_KEY_BYTES) {
+        // The shared secret is the point's x-coordinate as a FIXED 32-byte
+        // big-endian value (what WebCrypto's deriveBits returns on the
+        // browser side). mbedtls_mpi_size() is the MINIMAL byte length, so one
+        // secret in 256 (leading byte 0x00) is 31 bytes or fewer - the old
+        // `== 32` check rejected those, permanently, for that wrap (and every
+        // key rotation re-rolled the dice). Accept <= 32 and let
+        // mbedtls_mpi_write_binary() left-pad into the full 32 bytes.
         uint8_t sharedSecret[BUCKET_KEY_BYTES];
-        mbedtls_mpi_write_binary(&z, sharedSecret, sizeof(sharedSecret));
+        if (mbedtls_mpi_write_binary(&z, sharedSecret, sizeof(sharedSecret)) != 0) {
+            mbedtls_mpi_free(&d);
+            mbedtls_mpi_free(&z);
+            mbedtls_ecp_point_free(&ephemeralQ);
+            mbedtls_ecp_group_free(&grp);
+            return false;
+        }
 
         uint8_t kek[32];
         hkdfSha256(sharedSecret, sizeof(sharedSecret), reinterpret_cast<const uint8_t*>(HKDF_INFO_BUCKET_WRAP),
@@ -460,6 +480,63 @@ inline String computeDeviceSignature(const String& secretHex, const String& mess
     return bytesToHex(hmacResult, sizeof(hmacResult));
 }
 
+/** One-shot SHA-256 via the streaming API (the same calls the OTA path uses). */
+inline void sha256Once(const uint8_t* data, size_t len, uint8_t out[32]) {
+    mbedtls_sha256_context ctx;
+    mbedtls_sha256_init(&ctx);
+    mbedtls_sha256_starts(&ctx, 0);  // 0 = SHA-256 (not the SHA-224 variant)
+    mbedtls_sha256_update(&ctx, data, len);
+    mbedtls_sha256_finish(&ctx, out);
+    mbedtls_sha256_free(&ctx);
+}
+
+/**
+ * The nonce of the most recent request addCommonHeaders() signed. The Worker
+ * folds it into every response signature (worker/src/lib/response-signature.ts),
+ * which is what stops a captured response being replayed against a later request.
+ */
+inline String& lastRequestNonce() {
+    static String nonce;
+    return nonce;
+}
+
+/** Constant-time compare of two hex strings (response signatures are not secret,
+ *  but there's no reason to leak how many leading characters matched). */
+inline bool hexEqualsConstantTime(const String& a, const String& b) {
+    if (a.length() != b.length() || a.length() == 0) return false;
+    uint8_t diff = 0;
+    for (size_t i = 0; i < a.length(); i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'F') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'F') y = (char)(y - 'A' + 'a');
+        diff |= (uint8_t)(x ^ y);
+    }
+    return diff == 0;
+}
+
+/** Verifies the Worker's signature over a /device_config body: HMAC-SHA256 under
+ *  this device's secret of "eink-resp-v1|cfg|<request nonce>|<exact body>". The
+ *  frame talks TLS without validating the certificate, so this - not the
+ *  transport - is what makes the response trustworthy. */
+inline bool verifyConfigResponse(const String& secretHex, const String& payload, const String& signatureHex) {
+    if (secretHex.length() == 0 || signatureHex.length() == 0 || lastRequestNonce().length() == 0) return false;
+    String expected = computeDeviceSignature(secretHex, "eink-resp-v1|cfg|" + lastRequestNonce() + "|" + payload);
+    return hexEqualsConstantTime(expected, signatureHex);
+}
+
+/** Same for /image_packed headers. Field order is the contract with the Worker's
+ *  imageResponseMessage(). `kind` ("enc"/"plain") and `bodySha256` are inside the
+ *  signed text, so stripping or editing a header changes the message and fails. */
+inline bool verifyImageResponse(const String& secretHex, const String& deviceId, const String& bucketId,
+                                const String& keyVersion, const String& encoding, const String& imageHash,
+                                int contentLength, const String& kind, const String& bodySha256,
+                                const String& signatureHex) {
+    if (secretHex.length() == 0 || signatureHex.length() == 0 || lastRequestNonce().length() == 0) return false;
+    String message = "eink-resp-v1|img|" + lastRequestNonce() + "|" + deviceId + "|" + bucketId + "|" + keyVersion +
+                     "|" + encoding + "|" + imageHash + "|" + String(contentLength) + "|" + kind + "|" + bodySha256;
+    return hexEqualsConstantTime(computeDeviceSignature(secretHex, message), signatureHex);
+}
+
 /**
  * Adds identity/auth headers common to every request. `path` must match the
  * route being called (e.g. "/hash", "/image_packed") — it's folded into the
@@ -495,6 +572,7 @@ inline void addCommonHeaders(HTTPClient& http, const String& path, ConfigManager
 
     String secret = configManager.getDeviceSecret();
     String nonce = String(configManager.nextNonce());
+    lastRequestNonce() = nonce;
     String message = macAddress + "|" + path + "|" + nonce;
     String signature = computeDeviceSignature(secret, message);
     http.addHeader("X-Device-Nonce", nonce);
@@ -510,6 +588,83 @@ inline void addCommonHeaders(HTTPClient& http, const String& path, ConfigManager
                   sendingSecret ? (", X-Device-Secret: " + secret).c_str() : "");
 }
 
+/** Parses "major.minor.patch" (digits only). False for anything else. */
+inline bool parseSemver(const String& v, int out[3]) {
+    int part = 0;
+    long cur = -1;
+    for (size_t i = 0; i <= v.length(); i++) {
+        char c = i < v.length() ? v[i] : '.';
+        if (c >= '0' && c <= '9') {
+            cur = (cur < 0 ? 0 : cur) * 10 + (c - '0');
+            if (cur > 100000) return false;
+        } else if (c == '.' && cur >= 0 && part < 3) {
+            out[part++] = (int)cur;
+            cur = -1;
+        } else {
+            return false;
+        }
+    }
+    return part == 3;
+}
+
+/** True only if `offered` is strictly newer than `current`. Unparseable = false:
+ *  the frame never installs a version it can't order, so a replayed old (but
+ *  validly signed) release can't downgrade it. */
+inline bool isNewerVersion(const String& offered, const String& current) {
+    int a[3], b[3];
+    if (!parseSemver(offered, a) || !parseSemver(current, b)) return false;
+    for (int i = 0; i < 3; i++) {
+        if (a[i] != b[i]) return a[i] > b[i];
+    }
+    return false;
+}
+
+/**
+ * Verifies an OTA release signature: ECDSA P-256 / SHA-256, a 64-byte r||s
+ * signature (base64) over "eink-fw-v1|<this board>|<version>|<sha256 hex>",
+ * against OTA_SIGNING_PUBLIC_KEY_HEX (lib/common/ota_signing_key.h, or a
+ * -D override for a custom build). Binding the board and version keeps one
+ * release's signature from standing in for another; binding the SHA-256 ties it
+ * to the exact bytes. This - not the transport, which accepts any certificate -
+ * is what stops a network attacker or a compromised server installing their own
+ * firmware. Sign releases with tools/fw_sign.mjs.
+ */
+inline bool verifyFirmwareSignature(const String& version, const String& sha256Hex, const String& signatureB64) {
+    uint8_t sig[64];
+    if (base64Decode(signatureB64, sig, sizeof(sig)) != sizeof(sig)) return false;
+
+    const String pubHex = OTA_SIGNING_PUBLIC_KEY_HEX;
+    uint8_t pub[65];
+    if (pubHex.length() != 2 * sizeof(pub)) return false;
+    hexToBytes(pubHex, pub, sizeof(pub));
+
+    String lowerSha;
+    for (size_t i = 0; i < sha256Hex.length(); i++) {
+        char c = sha256Hex[i];
+        lowerSha += (c >= 'A' && c <= 'F') ? (char)(c - 'A' + 'a') : c;
+    }
+    const String text = String("eink-fw-v1|") + BOARD_ID + "|" + version + "|" + lowerSha;
+    uint8_t digest[32];
+    sha256Once(reinterpret_cast<const uint8_t*>(text.c_str()), text.length(), digest);
+
+    mbedtls_ecp_group grp;
+    mbedtls_ecp_point Q;
+    mbedtls_mpi r, s;
+    mbedtls_ecp_group_init(&grp);
+    mbedtls_ecp_point_init(&Q);
+    mbedtls_mpi_init(&r);
+    mbedtls_mpi_init(&s);
+    bool ok = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1) == 0 &&
+              mbedtls_ecp_point_read_binary(&grp, &Q, pub, sizeof(pub)) == 0 &&
+              mbedtls_mpi_read_binary(&r, sig, 32) == 0 && mbedtls_mpi_read_binary(&s, sig + 32, 32) == 0 &&
+              mbedtls_ecdsa_verify(&grp, digest, sizeof(digest), &Q, &r, &s) == 0;
+    mbedtls_mpi_free(&r);
+    mbedtls_mpi_free(&s);
+    mbedtls_ecp_point_free(&Q);
+    mbedtls_ecp_group_free(&grp);
+    return ok;
+}
+
 /**
  * Downloads /firmware_bin?version=<version>, verifying its SHA-256 against
  * expectedSha256Hex while streaming — before Update.end() commits to booting it —
@@ -519,8 +674,24 @@ inline void addCommonHeaders(HTTPClient& http, const String& path, ConfigManager
  * the Worker's GitHub-issue dedup signature, so keep tokens stable.
  */
 inline bool performFirmwareOTA(const String& version, const String& expectedSha256Hex,
-                                ConfigManager& configManager, float batteryVoltage,
+                                const String& signatureB64, ConfigManager& configManager, float batteryVoltage,
                                 String& errorOut) {
+    // Before anything is downloaded: the offer must be a strictly newer version
+    // and carry a valid signature over exactly (this board, this version, this
+    // SHA-256). Checked up front because the SHA-256 below only proves the bytes
+    // match what the server SAID - the server (or whoever is on the path) says
+    // whatever it likes. The download is then held to that now-signed hash.
+    if (!isNewerVersion(version, FIRMWARE_VERSION)) {
+        Serial.printf("Refusing firmware %s: not newer than the running %s\n", version.c_str(), FIRMWARE_VERSION);
+        errorOut = "not_newer";
+        return false;
+    }
+    if (!verifyFirmwareSignature(version, expectedSha256Hex, signatureB64)) {
+        Serial.printf("Refusing firmware %s: its signature does not verify against this build's OTA key\n", version.c_str());
+        errorOut = "bad_signature";
+        return false;
+    }
+
     String url = getBaseURL(configManager) + "/firmware_bin?version=" + version;
     Serial.printf("Firmware update available: %s -> %s\n", FIRMWARE_VERSION, version.c_str());
     Serial.printf("Downloading from: %s\n", url.c_str());
@@ -784,6 +955,9 @@ inline bool syncRemoteConfigAndTime(ConfigManager& configManager, RunState& run)
     beginRequest(http, secureClient, configManager, configUrl);
     http.setTimeout(HTTP_TIMEOUT_MS);
     addCommonHeaders(http, DEVICE_CONFIG_ENDPOINT, configManager, run.batteryVoltage);
+    // Only headers named here are readable back (see fetchAndDisplayImage()).
+    const char* configHeaderKeys[] = {"X-Response-Signature"};
+    http.collectHeaders(configHeaderKeys, 1);
 
     int httpCode = http.GET();
     if (httpCode != HTTP_CODE_OK) {
@@ -801,11 +975,27 @@ inline bool syncRemoteConfigAndTime(ConfigManager& configManager, RunState& run)
         return false;
     }
 
-    // A successful authenticated round trip proves the signature is fine.
-    configManager.clearAuthFailures();
-
+    String responseSignature = http.header("X-Response-Signature");
     String payload = http.getString();
     http.end();
+
+    // The Worker signs a registered device's config with its secret (see
+    // worker/src/lib/response-signature.ts), so a network attacker can't feed
+    // it a clock, schedule, firmware offer, bucket wraps - or flip it between
+    // registered and unregistered, which would make it resend its secret.
+    bool trusted = verifyConfigResponse(configManager.getDeviceSecret(), payload, responseSignature);
+    if (!trusted && configManager.getDeviceRegistered()) {
+        // Includes the Worker answering "default" (this frame was unregistered
+        // from the account): that response is unsigned, and acting on any
+        // unsigned say-so would let an attacker do the same. Counted like a 401
+        // so a frame that really was removed falls back to config mode after a
+        // few wakes (AUTH_FAILURE_CONFIG_MODE_THRESHOLD) instead of being stuck.
+        Serial.println("Device config is unsigned or its signature is invalid - ignoring it");
+        configManager.recordAuthFailure();
+        return false;
+    }
+    // A successful authenticated round trip proves the signature is fine.
+    configManager.clearAuthFailures();
 
     JsonDocument doc;
     DeserializationError error = deserializeJson(doc, payload);
@@ -822,6 +1012,14 @@ inline bool syncRemoteConfigAndTime(ConfigManager& configManager, RunState& run)
     time_t serverEpoch = static_cast<time_t>(doc["server_time_epoch"].as<int64_t>());
     setClockFromEpoch(serverEpoch);
     Serial.printf("Clock synchronized from server epoch: %lld\n", static_cast<long long>(serverEpoch));
+
+    if (!trusted) {
+        // Unregistered frame, unsigned config (the Worker holds no secret for
+        // it yet): the clock is all we use, exactly as before. Never the
+        // registered flag, schedule, firmware offer or bucket keys - none of
+        // which an unauthenticated response may set.
+        return true;
+    }
 
     const char* deviceId = doc["device_id"] | "";
     bool nowRegistered = strcasecmp(deviceId, getMACAddressClean().c_str()) == 0;
@@ -885,9 +1083,15 @@ inline bool syncRemoteConfigAndTime(ConfigManager& configManager, RunState& run)
 
     run.firmwareTargetVersion = "";
     run.firmwareTargetSha256 = "";
-    if (doc["firmware_version"].is<const char*>() && doc["firmware_sha256"].is<const char*>()) {
+    run.firmwareTargetSignature = "";
+    // An offer with no signature is no offer at all: the frame only ever
+    // installs a release signed by the key compiled into it (see
+    // verifyFirmwareSignature()), so there is nothing it could do with one.
+    if (doc["firmware_version"].is<const char*>() && doc["firmware_sha256"].is<const char*>() &&
+        doc["firmware_signature"].is<const char*>()) {
         run.firmwareTargetVersion = doc["firmware_version"].as<String>();
         run.firmwareTargetSha256 = doc["firmware_sha256"].as<String>();
+        run.firmwareTargetSignature = doc["firmware_signature"].as<String>();
     }
 
     // Unwrap every bucket key this device has been assigned, fresh each wake
@@ -1240,6 +1444,7 @@ ImageFetchResult fetchAndDisplayImage(DisplayT& display, ConfigManager& configMa
     const char* responseHeaderKeys[] = {
         "X-Image-Hash", "X-Image-Name", "X-Device-ID",
         "X-Bucket-Id", "X-Bucket-Key-Version", "X-Packed-Encoding",
+        "X-Body-Kind", "X-Body-Sha256", "X-Response-Signature",
     };
     http.collectHeaders(responseHeaderKeys, sizeof(responseHeaderKeys) / sizeof(responseHeaderKeys[0]));
 
@@ -1288,6 +1493,31 @@ ImageFetchResult fetchAndDisplayImage(DisplayT& display, ConfigManager& configMa
     bool isRegistrationImage = responseDeviceId == "default";
     bool isNoBucketImage = !isRegistrationImage && responseBucketId.length() == 0;
     bool isPlaintextImage = isRegistrationImage || isNoBucketImage;
+
+    // A REGISTERED frame never decides "no GCM envelope" from unauthenticated
+    // headers: the Worker signs them (worker/src/lib/response-signature.ts), so
+    // stripping X-Bucket-Id to slip a body past the tag check no longer works.
+    // The signed X-Body-Kind says whether this is ciphertext or a plaintext
+    // screen; a plaintext screen's signed SHA-256 is checked below before it is
+    // shown. (An unregistered frame has no secret on the Worker yet - it keeps
+    // the old behaviour, and its only possible content is the registration QR.)
+    const bool registered = configManager.getDeviceRegistered();
+    String signedBodySha256 = http.header("X-Body-Sha256");
+    if (registered) {
+        String bodyKind = http.header("X-Body-Kind");
+        bool signatureOk = verifyImageResponse(configManager.getDeviceSecret(), responseDeviceId, responseBucketId,
+                                               http.header("X-Bucket-Key-Version"), responsePackedEncoding,
+                                               responseImageHash, http.getSize(), bodyKind, signedBodySha256,
+                                               http.header("X-Response-Signature"));
+        if (!signatureOk || (bodyKind != "enc" && bodyKind != "plain") ||
+            (bodyKind == "enc" && responseBucketId.length() == 0) ||
+            (bodyKind == "plain" && signedBodySha256.length() != 64)) {
+            Serial.println("Image response is unsigned or its signature is invalid - not showing it");
+            http.end();
+            return ImageFetchResult::FAILED;
+        }
+        isPlaintextImage = bodyKind == "plain";
+    }
     if (responseImageName.length() > 0 || responseImageHash.length() > 0 || responseDeviceId.length() > 0) {
         Serial.printf("Response headers: X-Image-Name=%s, X-Image-Hash=%s, X-Device-ID=%s, X-Bucket-Id=%s, X-Bucket-Key-Version=%d, X-Packed-Encoding=%s\n",
                       responseImageName.length() > 0 ? responseImageName.c_str() : "(none)",
@@ -1437,8 +1667,18 @@ ImageFetchResult fetchAndDisplayImage(DisplayT& display, ConfigManager& configMa
     }
 
     if (isPlaintextImage) {
-        // Already plaintext - imageBuffer holds the real bytes as downloaded,
-        // nothing to authenticate or decrypt.
+        // Already plaintext, so there is no GCM tag. A registered frame
+        // instead checks the body against the SHA-256 the Worker signed; only
+        // an unregistered frame (the registration QR, nothing secret to
+        // protect) shows it unchecked.
+        if (registered) {
+            uint8_t digest[32];
+            sha256Once(imageBuffer, bufferSize, digest);
+            if (!hexEqualsConstantTime(bytesToHex(digest, sizeof(digest)), signedBodySha256)) {
+                Serial.println("Plaintext screen doesn't match its signed SHA-256 - not showing it");
+                gcmRc = -1;
+            }
+        }
     } else if (!useDeflate) {
         // Decrypts imageBuffer in place (safe: AES-GCM's CTR-mode keystream XOR
         // doesn't need input/output to differ) only once the tag has verified -
@@ -1569,7 +1809,7 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
     // syncRemoteConfigAndTime / worker's lib/firmware-target.ts).
     if (run.firmwareTargetVersion.length() > 0 && run.firmwareTargetVersion != FIRMWARE_VERSION) {
         String otaError;
-        if (performFirmwareOTA(run.firmwareTargetVersion, run.firmwareTargetSha256, configManager, run.batteryVoltage, otaError)) {
+        if (performFirmwareOTA(run.firmwareTargetVersion, run.firmwareTargetSha256, run.firmwareTargetSignature, configManager, run.batteryVoltage, otaError)) {
             Serial.println("Rebooting into new firmware...");
             otaHealth.recordOtaAttempt(FIRMWARE_VERSION, run.firmwareTargetVersion);
             disconnectWiFi();
@@ -1578,8 +1818,12 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
             Serial.printf("Firmware OTA failed (%s) - continuing with current firmware this cycle\n", otaError.c_str());
             // Report it now while we're still connected (deduped on-device per
             // target+error, and server-side into a GitHub issue - see ota_health.h).
-            otaHealth.recordOtaFailure(run.firmwareTargetVersion, otaError);
-            sendCrashReportIfPending(otaHealth, configManager, run.batteryVoltage);
+            // "not_newer" isn't a failure worth a report: a frame running a newer
+            // local (USB) build than the catalog will see it every wake.
+            if (otaError != "not_newer") {
+                otaHealth.recordOtaFailure(run.firmwareTargetVersion, otaError);
+                sendCrashReportIfPending(otaHealth, configManager, run.batteryVoltage);
+            }
         }
     }
 

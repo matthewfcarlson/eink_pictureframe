@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import { DEFAULT_DEVICE_KEY, resolveImageBoard, type Env } from "../types";
 import { normalizeMac } from "../lib/mac";
 import { resolveDeviceKey } from "../lib/auth-device";
+import { RESPONSE_SIGNATURE_HEADER, sha256Hex, signImageResponse } from "../lib/response-signature";
 import { verifyDeviceSignature } from "../lib/device-signature";
 import { getRotationSnapshot, markServed, peekPendingImage } from "../lib/rotation";
 import { getImageVariant, getPackedImage } from "../lib/image-store";
@@ -106,6 +107,7 @@ export function registerImagePackedRoute(app: Hono<{ Bindings: Env }>) {
     // may be no bucket (and so no key) to encrypt under here at all.
     if (!pending || !variant) {
       const { packed, hash } = await renderNoBucketBuffer(mac, assignBucketUrl(c.req.url, mac), board);
+      const bodySha256 = await sha256Hex(packed);
       return new Response(packed, {
         status: 200,
         headers: {
@@ -115,6 +117,21 @@ export function registerImagePackedRoute(app: Hono<{ Bindings: Env }>) {
           "X-Image-Hash": hash,
           "X-Image-Name": "no-images-available",
           "X-Device-ID": deviceKey,
+          // Plaintext body: the signature pins its SHA-256 (the frame hashes
+          // what it downloaded and compares) since there's no GCM tag to
+          // authenticate it - see lib/response-signature.ts.
+          "X-Body-Kind": "plain",
+          "X-Body-Sha256": bodySha256,
+          [RESPONSE_SIGNATURE_HEADER]: await signImageResponse(lookup.secret!, c.req.header("X-Device-Nonce") ?? "", {
+            deviceId: deviceKey,
+            bucketId: "",
+            keyVersion: "",
+            encoding: "",
+            imageHash: hash,
+            contentLength: packed.byteLength,
+            kind: "plain",
+            bodySha256,
+          }),
         },
       });
     }
@@ -155,6 +172,20 @@ export function registerImagePackedRoute(app: Hono<{ Bindings: Env }>) {
         // device_app.h's fetchAndDisplayImage() whether to stream ciphertext straight
         // into the display buffer (identity) or decrypt+inflate it chunk-by-chunk.
         "X-Packed-Encoding": variant.packedEncoding,
+        // Signed headers (lib/response-signature.ts): tells the frame this is
+        // ciphertext and stops anyone stripping X-Bucket-Id & co. to get a
+        // body past it as plaintext.
+        "X-Body-Kind": "enc",
+        [RESPONSE_SIGNATURE_HEADER]: await signImageResponse(lookup.secret!, c.req.header("X-Device-Nonce") ?? "", {
+          deviceId: deviceKey,
+          bucketId: pending.sourceDeviceKey,
+          keyVersion: String(pending.keyVersion),
+          encoding: variant.packedEncoding,
+          imageHash: variant.packedHash,
+          contentLength: bytes.byteLength,
+          kind: "enc",
+          bodySha256: "",
+        }),
       },
     });
   });

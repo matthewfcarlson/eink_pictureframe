@@ -161,6 +161,28 @@ HMAC `X-Device-Nonce`/`X-Device-Signature`, see
 | `GET /firmware_bin` | OTA binary download |
 | `POST /crash_report` | crash/rollback reporting |
 
+**Response authentication** (`lib/response-signature.ts`). The frame doesn't
+validate certificates, so a network attacker could otherwise rewrite what the
+Worker says. For a *registered* device the Worker HMACs (device secret, bound
+to the request's own nonce) the exact `/device_config` body
+(`X-Response-Signature`) and the `/image_packed` headers
+(device id, bucket, key version, encoding, image hash, length, `X-Body-Kind`
+`enc`/`plain`, and for plaintext screens the body's SHA-256). The firmware
+(`verifyConfigResponse`/`verifyImageResponse`) refuses an unsigned or
+mismatching response *before* acting on it, so config, schedule, firmware
+offers, bucket keys and the "plaintext, no GCM tag" decision can't be forged
+or have `X-Bucket-Id` stripped to smuggle a body past the tag check. An
+unsigned `/device_config` is also rejected when the answer would be
+"unregistered" (counted like a 401): a frame removed from its account keeps its
+last image, then after 3 wakes drops into config mode (welcome screen + BLE) and
+must be re-claimed through `/provision` — it no longer self-demotes to the
+"scan to register" QR on the first wake (covered by the e2e suite). Not covered: an
+*unregistered* frame (no secret server-side yet; it only ever shows the
+registration QR and uses just the clock), 304s, and the moment of claiming,
+when the secret is sent in the clear over the same unvalidated TLS —
+certificate validation is the complementary fix. Older firmware ignores the new
+headers, so the Worker stays compatible with 0.5.4 devices.
+
 Firmware also sends `X-Battery-Voltage`, `X-Device-Board` (selects firmware
 target/image variant), and `X-Device-Sharing-Public-Key` (P-256, base64).
 
@@ -241,13 +263,23 @@ auto-generates when the server has no identity yet.
 
 A locked browser shows a "This browser isn't unlocked yet" banner
 (`renderLockedBanner`) with two ways out:
-- **Wrap repair:** iCloud Keychain's PRF output at `create()` (what the
-  signup wrap is made from) can differ from its later `get()` output, which
-  leaves every other browser on that passkey locked. When a passkey login's
-  PRF output fails to open the stored wrap but the browser's cached key
-  matches the account, the client re-wraps under the new output via
-  `PUT /admin/me/sharing-key/repair`. One passkey login from an
-  already-unlocked browser fixes every other browser.
+- **Per-browser wraps** (`0030_credential_wraps.sql`, `lib/credential-wraps.ts`):
+  a synced passkey (iCloud Keychain) is one credential used from many
+  browsers, and the PRF output it returns can differ between them (even
+  between `create()` and `get()`). So a credential holds *several* wraps of
+  the sharing key (`credential_wraps`), one per distinct PRF output, and
+  nothing ever overwrites another's. At login the client trial-decrypts the
+  credential's wraps; only if none open (and this browser holds the key, from
+  its cache or a recovery code) does it *append* its own via
+  `PUT /admin/me/sharing-key/repair`. The old single-slot overwrite is why
+  using the recovery code in one browser locked out the other: the next
+  passkey login there "repaired" the shared slot to its own PRF output.
+  Capped at 8 wraps per credential, evicting the oldest. After a recovery-code
+  unlock the UI offers one passkey prompt to enroll that browser. The legacy
+  `credentials.wrapped_sharing_key/wrap_nonce` columns are unused.
+  **Deploy note:** Workers Builds runs plain `wrangler deploy`, which does not
+  apply D1 migrations - run `npm run db:migrate:remote` *before* pushing a
+  change that depends on a new table.
 - **Recovery code** (`0025_recovery_code.sql`): 160 random bits shown as
   `RC1-XXXX-…` (Crockford base32, `client/crypto.ts`). It wraps the sharing
   private key into `users.recovery_wrapped_sharing_key` and can only be
@@ -293,6 +325,36 @@ packed buffer before encrypting when it clears a savings threshold
 extract) in small streaming chunks straight into the display buffer,
 alongside GCM decryption. EE04 static RAM is ~78% used after this feature —
 tight, worth watching before adding more.
+
+**Collaborators, invites and removal.** Removing someone from a bucket
+(`routes/admin/buckets.ts`) deletes their share and wrap, *and* their devices'
+assignments and wraps for that bucket, and every outstanding invite link for it
+(the removed person could otherwise rejoin from the link they already hold, and
+the key in the link's `#key=` fragment is the *old* key anyway). Finalizing a
+key rotation requires wraps only for the **owner's own** devices — a
+collaborator's frame can't be re-wrapped by the owner's browser, so it would
+otherwise wedge every rotation; those frames get re-wrapped by their own owner's
+browser the next time they open `/admin` (`rewrapStaleDeviceKeys`, driven by
+`bucket_wrap_versions` in `GET /admin/devices`) and **show no image from that
+bucket until then**. Finalize also deletes invites (they carry the old key).
+Flipping a bucket public→private removes the strangers' frames the same way.
+
+**Device identity.** `devices.sharing_public_key` is trust-on-first-report: the
+`X-Device-Sharing-Public-Key` header only fills a NULL, never replaces a value
+(`lib/auth-device.ts`), so a request that merely knows the MAC and secret can't
+swap in a key it controls to get bucket keys wrapped for it. Re-claiming with a
+new secret (`POST /admin/devices`) resets the key and deletes the device's
+wraps. **Gap:** neither claim path (QR URL, BLE INFO) carries the key, so the
+first report is still trusted; real pinning needs the key delivered at claim
+time (firmware + BLE change). A device secret survives resale until the new
+owner re-claims it (reset flow rotates it).
+
+**Uploads vs rotation.** `POST /admin/images/upload` takes the `key_version` the
+client encrypted under and 409s (`key_version_mismatch`) if a rotation moved
+it, so a blob can't land under a retired key and become undecryptable; the
+client refreshes and retries once. A device holds up to 16 buckets (server cap
+`MAX_BUCKETS_PER_DEVICE`; firmware `MAX_BUCKET_KEYS` is 24 slots, since two key
+versions of one bucket can coexist mid-rotation).
 
 **Known gaps:**
 - No way to add a second passkey. Losing your only passkey loses every bucket
@@ -544,6 +606,31 @@ via `PUT /admin/firmware/target/:target`. On wake, `/device_config` includes
 firmware downloads `/firmware_bin?version=X`, verifies SHA-256, flashes via
 `Update`, reboots. A failed/corrupt download aborts and leaves the running
 firmware untouched.
+
+**Signed releases.** The frame validates no TLS certificate (`setInsecure()`),
+so the transport can't vouch for a firmware binary — the signature does. CI
+(`release-firmware.yml`, "Sign firmware") signs every asset with
+`firmware/tools/fw_sign.mjs` (ECDSA P-256/SHA-256 over
+`eink-fw-v1|<board>|<version>|<sha256>`, private key in the `OTA_SIGNING_KEY`
+repo secret, PKCS#8 PEM) and attaches `firmware-<board>.bin.sig`. The Worker
+refuses to catalog a release without that asset (`syncBoardRelease`), stores
+the signature in `firmware_releases.signature` (`0031`), never offers an
+unsigned row, and ships it as `firmware_signature` in `/device_config`. The
+firmware (`verifyFirmwareSignature` in `device_app.h`) checks it against the
+public key compiled in from `lib/common/ota_signing_key.h`, *before*
+downloading: the board and version are inside the signed text, and the offered
+version must be strictly newer than the running one, so a replayed older (but
+validly signed) release can't downgrade a frame. The download is then held to
+the now-signed SHA-256. The private key lives outside the repo (generated with
+`node firmware/tools/fw_sign.mjs keygen <file>`, which also rewrites the public
+header); back it up — lose it and no frame already in the field can be updated
+(a new key means a USB flash). **Custom firmware:** flash your own build over
+USB with your own public key (`keygen`, or `-DOTA_SIGNING_PUBLIC_KEY_HEX=...`),
+point it at your own Worker and sign your releases with your own key; such a
+frame rejects the official releases, and official frames reject yours.
+Frames running < 0.5.5 predate verification and install whatever they're
+offered, so the first signed release must go out *with* a Worker that has the
+signature; unsigned legacy rows are simply never offered.
 
 **Tradeoff:** no way to pin a device to a known-good version or stage a
 rollout — every `stable` device on a board moves together as soon as a

@@ -32,6 +32,10 @@ export interface LatestFirmwareRelease {
   tag: string;
   downloadUrl: string;
   size: number;
+  /** URL of the detached OTA signature asset (`<binary asset name>.sig`), or
+   *  null if the release has none - which makes it uncatalogable, since a frame
+   *  only installs signed releases. */
+  signatureUrl: string | null;
 }
 
 function githubHeaders(env: Env): HeadersInit {
@@ -75,6 +79,7 @@ export function resolveBoardAsset(release: GitHubRelease, board: string): Latest
     tag: release.tag_name,
     downloadUrl: asset.browser_download_url,
     size: asset.size,
+    signatureUrl: release.assets.find((a) => a.name === `${assetName}.sig`)?.browser_download_url ?? null,
   };
 }
 
@@ -87,4 +92,14 @@ export async function downloadFirmwareAsset(env: Env, downloadUrl: string): Prom
     throw new Error(`Failed to download firmware asset: ${res.status} ${await res.text()}`);
   }
   return new Uint8Array(await res.arrayBuffer());
+}
+
+/** Downloads a release's detached signature (base64 text). Validated to be a
+ *  base64 string of exactly 64 bytes - the shape the frame's verifier expects. */
+export async function downloadFirmwareSignature(signatureUrl: string): Promise<string> {
+  const res = await fetch(signatureUrl, { headers: { "User-Agent": "eink-worker", Accept: "application/octet-stream" } });
+  if (!res.ok) throw new Error(`Failed to download firmware signature: ${res.status}`);
+  const text = (await res.text()).trim();
+  if (!/^[A-Za-z0-9+/]{86}==$/.test(text)) throw new Error("Firmware signature is not a base64 64-byte ECDSA signature");
+  return text;
 }

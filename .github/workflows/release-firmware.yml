@@ -49,6 +49,27 @@ jobs:
           cp firmware/.pio/build/ee02-7in09/firmware.bin firmware-ee02-7in09.bin
           cp firmware/.pio/build/133c02-7in09/firmware.bin firmware-133c02-7in09.bin
 
+      # Frames only install firmware signed with the maintainer's OTA key (the
+      # matching public key is compiled in: firmware/lib/common/ota_signing_key.h).
+      # The Worker refuses to catalog a release without these .sig assets. The
+      # private key lives only in the OTA_SIGNING_KEY repo secret (PKCS#8 PEM, made
+      # by `node firmware/tools/fw_sign.mjs keygen <file>`). Fails the release
+      # rather than publishing unsigned binaries nothing would install.
+      - name: Sign firmware
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          test -n "$OTA_SIGNING_KEY" || { echo "OTA_SIGNING_KEY secret is not set"; exit 1; }
+          VERSION="${GITHUB_REF_NAME#v}"
+          KEYFILE="$(mktemp)"
+          trap 'rm -f "$KEYFILE"' EXIT
+          printf '%s\n' "$OTA_SIGNING_KEY" > "$KEYFILE"
+          for board in ee02-13in3 ee04-7in3 ee02-7in09 133c02-7in09; do
+            node firmware/tools/fw_sign.mjs sign "$KEYFILE" "$board" "$VERSION" "firmware-$board.bin" > "firmware-$board.bin.sig"
+            # Prove the signature checks out against the public key in the repo.
+            node firmware/tools/fw_sign.mjs verify "$board" "$VERSION" "firmware-$board.bin" "$(cat firmware-$board.bin.sig)"
+          done
+
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
@@ -57,4 +78,8 @@ jobs:
             firmware-ee04-7in3.bin
             firmware-ee02-7in09.bin
             firmware-133c02-7in09.bin
+            firmware-ee02-13in3.bin.sig
+            firmware-ee04-7in3.bin.sig
+            firmware-ee02-7in09.bin.sig
+            firmware-133c02-7in09.bin.sig
           generate_release_notes: true
