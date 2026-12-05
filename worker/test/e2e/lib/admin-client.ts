@@ -290,8 +290,16 @@ export class AdminClient {
     return collaborators;
   }
 
-  async listDevices(): Promise<Array<{ mac: string; sharing_public_key: string | null }>> {
-    const { devices } = await this.json<{ devices: Array<{ mac: string; sharing_public_key: string | null }> }>(
+  async deleteDevice(mac: string): Promise<void> {
+    await this.json("/admin/devices/" + encodeURIComponent(mac), { method: "DELETE" });
+  }
+
+  async listDevices(): Promise<
+    Array<{ mac: string; sharing_public_key: string | null; bucket_wrap_versions?: Record<string, number> }>
+  > {
+    const { devices } = await this.json<{
+      devices: Array<{ mac: string; sharing_public_key: string | null; bucket_wrap_versions?: Record<string, number> }>;
+    }>(
       "/admin/devices",
       { method: "GET" }
     );

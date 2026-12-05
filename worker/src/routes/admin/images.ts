@@ -106,14 +106,36 @@ export function registerAdminImageRoutes(app: Hono<{ Bindings: Env }>) {
     if ("error" in bytes) return c.json({ error: bytes.error }, 400);
     const { rawBytes, variants } = bytes;
 
-    // A freshly-uploaded image is always encrypted under the bucket's
-    // CURRENT key version, whatever that happens to be (1 outside a
-    // rotation) — a rotation only ever touches EXISTING images via
-    // reencrypt-image, never this route.
+    // A freshly-uploaded image is stored under the bucket's CURRENT key
+    // version, whatever that happens to be (1 outside a rotation) — a
+    // rotation only ever touches EXISTING images via reencrypt-image, never
+    // this route.
     const bucket = await c.env.DB.prepare("SELECT key_version FROM buckets WHERE id = ?")
       .bind(deviceKey)
       .first<{ key_version: number }>();
     const keyVersion = bucket?.key_version ?? 1;
+
+    // The server can't see which key the client actually encrypted with, so
+    // the client says (key_version form field) and a mismatch is refused. A
+    // collaborator whose tab loaded the bucket key at v1 and uploads just
+    // after the owner finalized a rotation to v2 would otherwise get a v1
+    // ciphertext filed as v2: undecryptable by every browser and frame, and
+    // permanently. The client refreshes its keys and retries on this 409.
+    // (Absent = an older client: accepted as before.)
+    const claimedVersionRaw = body.key_version;
+    if (claimedVersionRaw !== undefined) {
+      const claimedVersion = Number(claimedVersionRaw);
+      if (!Number.isInteger(claimedVersion) || claimedVersion !== keyVersion) {
+        return c.json(
+          {
+            error: `key_version mismatch: the bucket's key is now version ${keyVersion} (this upload was encrypted for ${String(claimedVersionRaw)}) - reload and retry`,
+            key_version_mismatch: true,
+            current_key_version: keyVersion,
+          },
+          409
+        );
+      }
+    }
 
     // Reuse the existing row's id (if any) so KV blob keys stay stable on re-upload —
     // otherwise ON CONFLICT would silently leave the old id's blobs orphaned in KV.

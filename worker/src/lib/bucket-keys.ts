@@ -184,3 +184,12 @@ export function computeAuthorizedPrincipals(
   }
   return principals;
 }
+
+/** Most buckets one frame may subscribe to. Mirrors the firmware's
+ *  MAX_BUCKET_KEYS (lib/common/device_app.h): the frame unwraps every assigned
+ *  bucket's key into RAM on each wake and ignores any beyond that, so the
+ *  Worker refuses more instead of letting some buckets silently never show.
+ *  Sized for EE04 (no PSRAM): each wrap is ~250 bytes of /device_config JSON,
+ *  doubled for a bucket mid-rotation, and the JSON is held in memory while TLS
+ *  is up - 16 buckets is ~8KB worst case, which that board can afford. */
+export const MAX_BUCKETS_PER_DEVICE = 16;

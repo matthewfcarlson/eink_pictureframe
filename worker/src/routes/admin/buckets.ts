@@ -185,6 +185,29 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
         // this bucket didn't need a normal per-principal wrap; leaving it
         // populated after is_public flips back to 0 would be a silent leak.
         await c.env.DB.prepare("UPDATE buckets SET is_public = 0, public_key_raw = NULL WHERE id = ?").bind(id).run();
+        // Frames that subscribed only because the bucket was public (their
+        // owner is neither this bucket's owner nor a collaborator) must stop
+        // being served it and lose their wrap - otherwise they keep getting
+        // every new upload and can still decrypt it. Bust their cached
+        // rotation snapshots first (the lookup reads device_buckets).
+        const strangerFrames = await c.env.DB.prepare(
+          `SELECT db.device_mac AS device_mac FROM device_buckets db JOIN devices d ON d.mac = db.device_mac
+           WHERE db.bucket_id = ? AND d.user_id IS NOT ?
+             AND d.user_id NOT IN (SELECT user_id FROM bucket_shares WHERE bucket_id = ?)`
+        )
+          .bind(id, c.var.user.id, id)
+          .all<{ device_mac: string }>();
+        const macs = strangerFrames.results.map((r) => r.device_mac);
+        if (macs.length > 0) {
+          const marks = macs.map(() => "?").join(",");
+          await c.env.DB.batch([
+            c.env.DB.prepare(`DELETE FROM device_buckets WHERE bucket_id = ? AND device_mac IN (${marks})`).bind(id, ...macs),
+            c.env.DB.prepare(
+              `DELETE FROM bucket_keys WHERE bucket_id = ? AND principal_type = 'device' AND principal_id IN (${marks})`
+            ).bind(id, ...macs),
+          ]);
+          await Promise.all(macs.map((mac) => invalidateRotationCache(c.env, mac)));
+        }
       }
     }
 
@@ -335,13 +358,35 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
     if (!bucket) return c.json({ error: "Not found" }, 404);
     if (bucket.owner_id !== c.var.user.id) return c.json({ error: "Forbidden" }, 403);
 
-    await c.env.DB.prepare("DELETE FROM bucket_shares WHERE bucket_id = ? AND user_id = ?").bind(id, userId).run();
+    // The removed user's FRAMES must stop receiving this bucket too: their
+    // device_buckets rows and device wraps are otherwise untouched, so those
+    // frames kept being served every new upload (rotation.ts serves from
+    // device_buckets with no access re-check) and could still decrypt it.
+    // Bust the frames' cached rotation snapshots first - the lookup reads
+    // device_buckets, which the batch below is about to empty for them.
+    const theirDevices = `SELECT mac FROM devices WHERE user_id = ?`;
+    const theirFrames = await c.env.DB.prepare(
+      `SELECT device_mac FROM device_buckets WHERE bucket_id = ? AND device_mac IN (${theirDevices})`
+    )
+      .bind(id, userId)
+      .all<{ device_mac: string }>();
+    await c.env.DB.batch([
+      c.env.DB.prepare("DELETE FROM bucket_shares WHERE bucket_id = ? AND user_id = ?").bind(id, userId),
+      c.env.DB.prepare(`DELETE FROM device_buckets WHERE bucket_id = ? AND device_mac IN (${theirDevices})`).bind(id, userId),
+      c.env.DB.prepare(
+        `DELETE FROM bucket_keys WHERE bucket_id = ? AND principal_type = 'device' AND principal_id IN (${theirDevices})`
+      ).bind(id, userId),
+      // The invite link they joined with is still live otherwise and would
+      // let them (or anyone they passed it to) straight back in.
+      c.env.DB.prepare("DELETE FROM bucket_invites WHERE bucket_id = ?").bind(id),
+    ]);
+    await Promise.all(theirFrames.results.map((r) => invalidateRotationCache(c.env, r.device_mac)));
     // Cosmetic, not a real revocation (see root CLAUDE.md's Non-goals: the
     // removed user already unwrapped and could have cached the raw key) —
     // still worth deleting so a re-invited user gets a clean re-wrap instead
-    // of a stale row.
+    // of a stale row. Real revocation is rotating the bucket key.
     await deleteBucketKey(c.env, id, "user", userId);
-    return c.json({ removed: userId });
+    return c.json({ removed: userId, frames_removed: theirFrames.results.length, invite_revoked: true });
   });
 
   // --- Bucket key rotation --------------------------------------------------
@@ -613,9 +658,25 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
     // Recomputed HERE, not reused from rotate/start — a share accepted or a
     // device assigned mid-rotation must still receive a new-version wrap, and
     // one removed mid-rotation must not.
+    //
+    // Devices: only the OWNER's own frames are required here. The finalizing
+    // browser only knows (and may only learn) its own devices' public keys -
+    // frames belonging to a collaborator, or to a stranger who subscribed to
+    // a public bucket, can't be wrapped by it, and demanding them made
+    // finalize fail with 400 forever (while every image was already on the
+    // new key version, so every frame on the bucket stopped updating). Those
+    // frames lose their old-version wrap below like everyone else and get a
+    // new one when THEIR owner next opens /admin (client/admin.ts's
+    // rewrapStaleDeviceKeys), which can read the new key from their own
+    // user wrap.
     const [shareRows, deviceRows] = await Promise.all([
       c.env.DB.prepare("SELECT user_id FROM bucket_shares WHERE bucket_id = ?").bind(id).all<{ user_id: string }>(),
-      c.env.DB.prepare("SELECT device_mac FROM device_buckets WHERE bucket_id = ?").bind(id).all<{ device_mac: string }>(),
+      c.env.DB.prepare(
+        `SELECT db.device_mac AS device_mac FROM device_buckets db JOIN devices d ON d.mac = db.device_mac
+         WHERE db.bucket_id = ? AND d.user_id = ?`
+      )
+        .bind(id, bucket.owner_id)
+        .all<{ device_mac: string }>(),
     ]);
     const principals = computeAuthorizedPrincipals(
       bucket.owner_id,
@@ -663,6 +724,10 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
           )
         : c.env.DB.prepare("UPDATE buckets SET key_version = ? WHERE id = ?").bind(rotation.new_key_version, id),
       c.env.DB.prepare("UPDATE bucket_rotations SET status = 'completed', completed_at = ? WHERE id = ?").bind(now, rotationId),
+      // An invite link's #key= fragment carries the raw key as it was when the
+      // link was made - after this rotation it would hand a joiner a revoked
+      // key (and join would label that stale wrap with the new version).
+      c.env.DB.prepare("DELETE FROM bucket_invites WHERE bucket_id = ?").bind(id),
     ]);
 
     return c.json({ finalized: true, bucket_id: id, key_version: rotation.new_key_version });

@@ -4,6 +4,7 @@ import { requireAdmin } from "../../lib/admin-middleware";
 import { CHALLENGE_TTL_SECONDS, isValidWrappedPrivateKeyFields, readSharingKeyWrap, type SharingKeyWrap } from "../../lib/webauthn";
 import { verifySharingKeyProof, type SharingKeyProofPurpose } from "../../lib/sharing-key-proof";
 import { kvKeys } from "../../lib/kv-keys";
+import { appendWrap, backfillWrapIfNone } from "../../lib/credential-wraps";
 
 const ECDH_P256 = { name: "ECDH", namedCurve: "P-256" } as const;
 
@@ -118,17 +119,26 @@ export function registerAdminAuthRoutes(app: Hono<{ Bindings: Env }>) {
       .first<{ user_id: string }>();
     if (!cred || cred.user_id !== c.var.user.id) return c.json({ error: "Not found" }, 404);
 
-    await c.env.DB.batch([
-      c.env.DB.prepare("UPDATE users SET sharing_public_key = ? WHERE id = ? AND sharing_public_key IS NULL").bind(
-        sharingKey.sharing_public_key,
-        c.var.user.id
-      ),
-      c.env.DB
-        .prepare(
-          "UPDATE credentials SET wrapped_sharing_key = ?, wrap_nonce = ? WHERE id = ? AND wrapped_sharing_key IS NULL"
-        )
-        .bind(sharingKey.wrapped_sharing_key, sharingKey.wrap_nonce, body.credential_id),
-    ]);
+    // The account's key is established by whoever gets there first; a wrap of
+    // any other key would be unusable and poison this credential's slot.
+    await c.env.DB.prepare("UPDATE users SET sharing_public_key = ? WHERE id = ? AND sharing_public_key IS NULL")
+      .bind(sharingKey.sharing_public_key, c.var.user.id)
+      .run();
+    const account = await c.env.DB.prepare("SELECT sharing_public_key FROM users WHERE id = ?")
+      .bind(c.var.user.id)
+      .first<{ sharing_public_key: string | null }>();
+    if (account?.sharing_public_key !== sharingKey.sharing_public_key) {
+      return c.json({ error: "sharing_public_key doesn't match this account's registered key" }, 409);
+    }
+    // Only the credential's FIRST wrap, and proofless: with one already on
+    // file, adding another needs the possession proof (PUT .../repair).
+    await backfillWrapIfNone(
+      c.env.DB,
+      c.var.user.id,
+      body.credential_id,
+      { wrapped_sharing_key: sharingKey.wrapped_sharing_key, wrap_nonce: sharingKey.wrap_nonce },
+      Math.floor(Date.now() / 1000)
+    );
 
     return c.json({ ok: true });
   });
@@ -149,12 +159,13 @@ export function registerAdminAuthRoutes(app: Hono<{ Bindings: Env }>) {
     return c.json({ challenge_id: challengeId, server_public_key: bytesToB64(publicRaw) });
   });
 
-  // Replaces (not backfills — see PATCH above for that) a credential's PRF
-  // wrap. For the case where a credential's stored wrap doesn't open with the
-  // PRF output its authenticator now returns — seen with iCloud Keychain,
+  // ADDS (never replaces: a synced passkey used from several browsers can return
+  // a different PRF output in each, and overwriting one browser's wrap locked
+  // out the others - see migrations/0030) a PRF wrap for a credential whose
+  // stored wraps don't open with the PRF output its authenticator returns here — seen with iCloud Keychain,
   // whose PRF result at create() differs from later get()s — but this browser
-  // still holds the right key locally. The client re-wraps under the new
-  // output and verifies it opens before sending. Requires a possession proof
+  // still holds the right key locally. The client re-wraps under this
+  // output and sends it only when none of the credential's wraps opened. Requires a possession proof
   // so a stolen session token alone can't overwrite a working wrap with
   // garbage; the public key can't change here (that would fork the account's
   // identity — every bucket key is wrapped for the existing one).
@@ -179,9 +190,13 @@ export function registerAdminAuthRoutes(app: Hono<{ Bindings: Env }>) {
       return c.json({ error: "Invalid or expired sharing-key proof" }, 403);
     }
 
-    await c.env.DB.prepare("UPDATE credentials SET wrapped_sharing_key = ?, wrap_nonce = ? WHERE id = ? AND user_id = ?")
-      .bind(sharingKey.wrapped_sharing_key, sharingKey.wrap_nonce, body.credential_id, c.var.user.id)
-      .run();
+    await appendWrap(
+      c.env.DB,
+      c.var.user.id,
+      body.credential_id,
+      { wrapped_sharing_key: sharingKey.wrapped_sharing_key, wrap_nonce: sharingKey.wrap_nonce },
+      Math.floor(Date.now() / 1000)
+    );
     return c.json({ ok: true });
   });
 

@@ -33,6 +33,7 @@ import {
   type PendingRegistration,
   type SharingKeyWrap,
 } from "../lib/webauthn";
+import { listWraps } from "../lib/credential-wraps";
 import { checkRateLimit, rateLimitedResponse, RATE_LIMITS } from "../lib/rate-limit";
 
 interface CredentialRow {
@@ -138,18 +139,24 @@ export function registerAuthPasskeyRoutes(app: Hono<{ Bindings: Env }>) {
         sharingKey?.sharing_public_key ?? null
       ),
       c.env.DB.prepare(
-        `INSERT INTO credentials (id, user_id, public_key, counter, transports, created_at, wrapped_sharing_key, wrap_nonce)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO credentials (id, user_id, public_key, counter, transports, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
       ).bind(
         credential.id,
         pending.userId,
         isoBase64URL.fromBuffer(credential.publicKey),
         credential.counter,
         JSON.stringify(credential.transports ?? []),
-        now,
-        sharingKey?.wrapped_sharing_key ?? null,
-        sharingKey?.wrap_nonce ?? null
+        now
       ),
+      ...(sharingKey
+        ? [
+            c.env.DB.prepare(
+              `INSERT INTO credential_wraps (credential_id, user_id, wrapped_sharing_key, wrap_nonce, created_at)
+               VALUES (?, ?, ?, ?, ?)`
+            ).bind(credential.id, pending.userId, sharingKey.wrapped_sharing_key, sharingKey.wrap_nonce, now),
+          ]
+        : []),
       c.env.DB.prepare(
         "INSERT INTO user_sessions (id, user_id, token_hash, credential_id, created_at) VALUES (?, ?, ?, ?, ?)"
       ).bind(sessionId, pending.userId, apiKeyHash, credential.id, now),
@@ -254,11 +261,16 @@ export function registerAuthPasskeyRoutes(app: Hono<{ Bindings: Env }>) {
     // there's no way to make a second /auth/login/verify call with it if the
     // client discovers only after seeing this response that it needs to
     // upload a wrap.
+    // Every wrap on file for this credential (newest first): the client
+    // trial-decrypts them with this ceremony's PRF output. The first is also
+    // sent in the old single-wrap fields for a cached older client.
+    const wraps = await listWraps(c.env.DB, credRow.id);
     return c.json({
       session_token: apiKey,
       sharing_public_key: credRow.user_sharing_public_key,
-      wrapped_sharing_key: credRow.wrapped_sharing_key,
-      wrap_nonce: credRow.wrap_nonce,
+      wraps,
+      wrapped_sharing_key: wraps[0]?.wrapped_sharing_key ?? null,
+      wrap_nonce: wraps[0]?.wrap_nonce ?? null,
     });
   });
 }

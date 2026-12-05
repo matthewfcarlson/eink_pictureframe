@@ -178,7 +178,7 @@ describe("e2e: public buckets", () => {
     expect(new TextDecoder().decode(decrypted)).toBe("e2e-test-raw-v2");
   });
 
-  it("KNOWN GAP: rotating a public bucket fails at finalize once a non-owner has assigned it to their own device, because the owner has no way to discover that device's sharing key", async () => {
+  it("rotating a public bucket still finalizes once a non-owner has assigned it to their own device (that device is re-wrapped by its own owner later)", async () => {
     const { apiKey: apiKeyA } = await registerTestAccount(wrangler.baseUrl);
     const adminA = new AdminClient(wrangler.baseUrl, apiKeyA);
     const meA = await adminA.getMe();
@@ -218,17 +218,12 @@ describe("e2e: public buckets", () => {
     );
     await adminB.assignBucketToDevice(mac, bucketId, wrappedForDevice);
 
-    // A now rotates. finalize's computeAuthorizedPrincipals (lib/bucket-keys.ts)
-    // recomputes principals from the LIVE device_buckets table regardless of
-    // who owns the device, so it now requires a new-version wrapped key for
-    // B's device too - but GET /admin/devices is scoped to `WHERE user_id = ?`
-    // (routes/admin/devices.ts), so A has no route that would ever surface
-    // B's device's sharing_public_key. This is a pre-existing gap (the same
-    // thing already happens for an ordinary shared/collaborator bucket if a
-    // collaborator assigns their own device to it) that public buckets make
-    // far more likely to hit in practice, not something introduced by
-    // public_key_raw itself - flagged here deliberately rather than silently
-    // left for someone to discover in production.
+    // A now rotates. This used to wedge: finalize required a new-version wrap
+    // for B's device too, but A has no route that surfaces B's device's sharing
+    // key, so a public bucket (or any collaborator-assigned device) made
+    // rotation impossible. Finalize now requires wraps only for the OWNER's own
+    // devices; B's device is re-wrapped later by B's own browser
+    // (rewrapStaleDeviceKeys), and until then simply gets no image from it.
     const newBucketKey = await generateBucketKey();
     const newBucketKeyRaw = await exportAesKeyRaw(newBucketKey);
     const wrappedForANew = await wrapKeyFor(await exportPublicKeyRaw(aKeyPair.publicKey), newBucketKeyRaw, HKDF_INFO_BUCKET_WRAP);
@@ -241,12 +236,16 @@ describe("e2e: public buckets", () => {
       });
     }
 
-    await expect(
-      adminA.rotateFinalize(bucketId, started.rotation_id, {
-        user_keys: { [meA.id]: wrappedForANew },
-        device_keys: {}, // A cannot supply B's device's key - see comment above
-        public_key_raw: toBase64(newBucketKeyRaw),
-      })
-    ).rejects.toThrow(new RegExp(`device ${mac}`));
+    await adminA.rotateFinalize(bucketId, started.rotation_id, {
+      user_keys: { [meA.id]: wrappedForANew },
+      device_keys: {}, // A supplies no key for B's device - and no longer has to
+      public_key_raw: toBase64(newBucketKeyRaw),
+    });
+
+    // Finalize deleted the old-version wraps (that's the revocation), so B's
+    // device now has no current wrap; its owner's browser sees that through
+    // bucket_wrap_versions (missing or below the bucket's version) and re-wraps it.
+    const bDevice = (await adminB.listDevices()).find((d) => d.mac === mac);
+    expect(bDevice?.bucket_wrap_versions?.[bucketId] ?? 0).toBeLessThan(started.new_key_version);
   });
 });

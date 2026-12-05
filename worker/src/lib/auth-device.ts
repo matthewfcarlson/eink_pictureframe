@@ -54,10 +54,20 @@ export async function recordDeviceSeen(
   const now = Math.floor(Date.now() / 1000);
   // COALESCE keeps the previous value when this particular request didn't carry
   // one (older firmware without X-Firmware-Version/X-Device-Board, or a failed
-  // battery read). `board`/`sharing_public_key` never change for a real device
-  // once compiled in / generated, but stay self-reported (not admin-set) for
-  // consistency with the other fields here — see migrations/0015's column doc
-  // and device_app.h's ensureSharingKeyPair().
+  // battery read). `board` stays self-reported (not admin-set) for consistency
+  // with the other fields here.
+  //
+  // sharing_public_key is the exception: it is PINNED once set, so it is only
+  // ever filled from this header while still NULL (trust-on-first-report right
+  // after a claim) and never overwritten by it. It used to be
+  // COALESCE(header, stored), i.e. last-writer-wins on every request - the HMAC
+  // doesn't cover headers, so anyone who could modify a signed request (or hold
+  // the device secret, e.g. a previous owner) could swap in their own key and
+  // receive the owner's next bucket-key wrap. A genuinely new key (the frame's
+  // NVS was wiped) arrives through a re-claim, which binds a new secret and
+  // resets this column - see routes/admin/devices.ts. Gap: the first report
+  // is still unauthenticated; real pinning would need the key to travel in the
+  // claim itself (BLE INFO / QR), which neither does yet.
   await env.DB.prepare(
     `UPDATE devices SET
        last_seen_at = ?,
@@ -66,7 +76,7 @@ export async function recordDeviceSeen(
        last_battery_at = COALESCE(?, last_battery_at),
        running_firmware_version = COALESCE(?, running_firmware_version),
        board = COALESCE(?, board),
-       sharing_public_key = COALESCE(?, sharing_public_key)
+       sharing_public_key = COALESCE(sharing_public_key, ?)
      WHERE mac = ?`
   )
     .bind(now, ip, batteryVoltage, batteryVoltage !== null ? now : null, firmwareVersion, board, sharingPublicKey, mac)

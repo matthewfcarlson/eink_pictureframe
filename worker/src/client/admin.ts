@@ -344,33 +344,46 @@ async function completeLoginSharingKey(
   // different error message if the local cache can't cover for it either.
   let prfUnwrapFailed = false;
 
-  if (loginResult.wrapped_sharing_key && loginResult.sharing_public_key && prfOutput) {
-    // The wrap on file is this credential's own (the server returns the
-    // logging-in credential's row), so in theory the same PRF salt yields the
-    // same bytes every time. In practice it has been seen to fail — Safari
-    // surfaces it as a bare WebCrypto OperationError ("The operation failed
-    // for an operation-specific reason"). UV can't be the cause (the server
-    // requires it on every ceremony); an authenticator returning different
-    // PRF output at create() vs get() is the leading suspect. Either way it
-    // used to abort the whole login even though the ceremony itself succeeded
-    // and the session was already minted. Treat it as "no usable PRF wrap
-    // this time" and fall through to the local-cache path: if this browser has
-    // ever unlocked the account before, its IndexedDB copy is still good.
-    try {
-      const kek = await deriveKekFromPrf(prfOutput);
-      const privateKeyPkcs8 = await aesGcmDecryptFromStrings(kek, loginResult.wrap_nonce, loginResult.wrapped_sharing_key);
-      sharingPrivateKey = await importPrivateKeyPkcs8(privateKeyPkcs8);
-      sharingPublicKeyRaw = fromBase64(loginResult.sharing_public_key);
-      await localKeystoreSet({ publicKeyRaw: sharingPublicKeyRaw, privateKeyPkcs8 });
-      return {};
-    } catch (err) {
-      prfUnwrapFailed = true;
-      console.warn(
-        "Couldn't recover the account's PRF-wrapped sharing key with this ceremony's PRF output " +
-        "(unwrap, import, or local caching failed). Falling back to this browser's locally cached key, if any.",
-        err
-      );
+  // Every wrap on file for this credential (a synced passkey can return a
+  // different PRF output in each browser, so each browser enrolls its own -
+  // see migrations/0030). Older servers sent a single wrapped_sharing_key.
+  const wraps: { wrapped_sharing_key: string; wrap_nonce: string }[] =
+    loginResult.wraps ??
+    (loginResult.wrapped_sharing_key
+      ? [{ wrapped_sharing_key: loginResult.wrapped_sharing_key, wrap_nonce: loginResult.wrap_nonce }]
+      : []);
+
+  if (wraps.length > 0 && loginResult.sharing_public_key && prfOutput) {
+    // Try each wrap with this ceremony's PRF output; at most one is expected
+    // to open. A failure here used to abort the whole login even though the
+    // ceremony itself succeeded (Safari surfaces it as a bare WebCrypto
+    // OperationError), so treat "none opened" as "no usable PRF wrap this
+    // time" and fall through to the local-cache path / repair below.
+    const kek = await deriveKekFromPrf(prfOutput);
+    for (const wrap of wraps) {
+      try {
+        const privateKeyPkcs8 = await aesGcmDecryptFromStrings(kek, wrap.wrap_nonce, wrap.wrapped_sharing_key);
+        const privateKey = await importPrivateKeyPkcs8(privateKeyPkcs8);
+        // A wrap that opens isn't necessarily a wrap of THIS account's key
+        // (a legacy fork, or a backfill by an older client): only accept it
+        // when the key it holds actually is the account's registered one,
+        // exactly as unlockWithRecoveryCode does. Otherwise we would cache a
+        // mismatched pair in IndexedDB and defeat the mismatch guard below.
+        const derivedPublic = await publicKeyRawFromPrivateKey(privateKey);
+        if (toBase64(derivedPublic) !== loginResult.sharing_public_key) continue;
+        sharingPrivateKey = privateKey;
+        sharingPublicKeyRaw = derivedPublic;
+        await localKeystoreSet({ publicKeyRaw: sharingPublicKeyRaw, privateKeyPkcs8 });
+        return {};
+      } catch {
+        // not this one
+      }
     }
+    prfUnwrapFailed = true;
+    console.warn(
+      "None of this passkey's " + wraps.length + " stored wrap(s) open with this browser's PRF output. " +
+      "Falling back to this browser's locally cached key, if any (it can then enroll its own wrap)."
+    );
   }
 
   // No usable PRF-wrapped key from the server this time (either none exists
@@ -394,18 +407,18 @@ async function completeLoginSharingKey(
       return {};
     }
     if (prfOutput && prfUnwrapFailed) {
-      // This browser holds the account's real key, but the wrap on file
-      // doesn't open with the PRF output this passkey returns now — seen
-      // with iCloud Keychain, whose create()-time PRF result (what the wrap
-      // was made from at signup) differs from its get()-time result. Every
-      // other browser on this passkey would be locked out, so replace the
-      // wrap with one made from this get()'s output. Needs a possession
-      // proof server-side (see repairCredentialWrap) since it overwrites.
+      // This browser holds the account's real key, but none of the wraps on
+      // file open with the PRF output this passkey returns here — seen with
+      // iCloud Keychain, whose PRF output differs between create() and get()
+      // and possibly between browsers/devices. ADD a wrap made from this
+      // output (the server never overwrites existing ones, so other browsers
+      // keep working). Needs a possession proof server-side (see
+      // repairCredentialWrap).
       const kek = await deriveKekFromPrf(prfOutput);
       const { nonce, ciphertext } = await aesGcmEncryptToStrings(kek, local.privateKeyPkcs8);
       return { sharing_public_key: toBase64(local.publicKeyRaw), wrapped_sharing_key: ciphertext, wrap_nonce: nonce, repair: true };
     }
-    if (prfOutput && !loginResult.wrapped_sharing_key) {
+    if (prfOutput && wraps.length === 0) {
       // First time this credential has produced PRF output — backfill the
       // server with our existing local key instead of generating a new one.
       const kek = await deriveKekFromPrf(prfOutput);
@@ -438,7 +451,7 @@ async function completeLoginSharingKey(
     // renderLockedBanner), not the headline — keep it technical but short.
     const detail = prfUnwrapFailed
       ? "Your passkey returned a PRF result, but it didn't open the key stored for this passkey. " +
-        "Logging in once with your passkey from a browser that's already unlocked repairs this automatically."
+        "Unlock once with your recovery code here, then log in with your passkey again: this browser adds its own passkey key."
       : "Your passkey didn't return a PRF result (common when signing in with a QR code from another device). " +
         "Trying again with this device's own passkey sometimes works.";
     throw new SharingKeyLockedError(detail);
@@ -504,7 +517,7 @@ async function repairCredentialWrap(credentialId: string, fields: SharingKeyWrap
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ credential_id: credentialId, ...fields, ...proof }),
   });
-  console.info("Repaired this passkey's stored sharing-key wrap — other browsers using this passkey can now unlock.");
+  console.info("Enrolled this browser's PRF wrap for the passkey — passkey unlock now works here (other browsers' wraps are untouched).");
 }
 
 // The actual WebAuthn login ceremony, shared by the pre-login "Log in with
@@ -800,6 +813,21 @@ async function unlockWithRecoveryCode() {
     closeRecoveryModal();
     await renderApp();
     showMessage("app-message", "Unlocked with your recovery code.", "success");
+    // Passkey unlock only works in a browser once it has enrolled its own
+    // wrap (it needs this browser's key in hand to make one), and the recovery
+    // code is exactly the moment we have it. One passkey prompt now means the
+    // passkey unlocks here from then on.
+    if (passkeysSupported() && confirm(
+      "Unlocked. Set up your passkey on this browser too, so you can unlock with it next time instead of the recovery code?\n\n" +
+      "You'll get one passkey prompt. Your other browsers aren't affected."
+    )) {
+      try {
+        await performPasskeyLoginCeremony();
+        showMessage("app-message", "Passkey set up for this browser.", "success");
+      } catch (err: any) {
+        showMessage("app-message", "Couldn't set up the passkey here (you can still use the recovery code): " + err.message, "error");
+      }
+    }
   } catch (err: any) {
     btn.disabled = false;
     showMessage("recovery-modal-message", err.message, "error");
@@ -2129,7 +2157,7 @@ async function runQueuedUpload(item: UploadQueueItem) {
  * server can compare on later requests. Returns false if the user declined
  * to re-upload a duplicate.
  */
-async function processAndUploadImage(item: UploadQueueItem): Promise<boolean> {
+async function processAndUploadImage(item: UploadQueueItem, isRetry = false): Promise<boolean> {
   const { deviceKey, file, filename } = item;
   const crop = { ...item.crop };
   const bucketKey = bucketAesKeys.get(deviceKey);
@@ -2203,6 +2231,10 @@ async function processAndUploadImage(item: UploadQueueItem): Promise<boolean> {
   );
 
   if (contentHash.value) formData.set("content_hash", contentHash.value);
+  // Which key version this upload was encrypted with (the one this tab last
+  // loaded) - the server refuses a mismatch instead of filing an
+  // undecryptable image under the new version after a rotation.
+  formData.set("key_version", String(allBucketsCache.find((b) => b.id === deviceKey)?.key_version ?? 1));
 
   // No Content-Type header: FormData needs the browser to set its own
   // multipart boundary, which apiFetch only does when we don't override it.
@@ -2215,6 +2247,13 @@ async function processAndUploadImage(item: UploadQueueItem): Promise<boolean> {
     // which filename already holds it, and let the user force it through
     // with allow_duplicate=1 — retrying the exact same formData, so the
     // (expensive) decode/dither/encrypt pipeline above doesn't re-run.
+    if (err?.status === 409 && err?.body?.key_version_mismatch) {
+      // The bucket's key was rotated since this tab loaded it: pull the new
+      // wrap, re-derive bucketAesKeys, and redo the encryption once.
+      if (isRetry) throw new Error("the bucket key keeps changing - reload the page and try again");
+      await renderApp();
+      return processAndUploadImage(item, true);
+    }
     if (err?.status !== 409 || !err?.body?.duplicate_of) throw err;
     const proceed = confirm(
       `This bucket already contains "${filename}" as "${err.body.duplicate_of}". Upload it again anyway?`
@@ -3313,6 +3352,53 @@ async function setDeviceAlertsMuted(mac: string, muted: boolean) {
 }
 (window as any).setDeviceAlertsMuted = setDeviceAlertsMuted;
 
+/**
+ * Re-wraps bucket keys for this user's OWN frames that hold none, or only an
+ * older generation of one, for a bucket they're assigned. Needed because
+ * whoever finalizes a key rotation can only wrap for their own frames (a
+ * frame belonging to a collaborator, or to someone subscribed to a public
+ * bucket, can't be reached from the owner's browser), and because a
+ * re-claimed frame has a new keypair its old wraps were made for. This
+ * session can do it for its own frames: it holds each bucket's current key
+ * (from its own user wrap, or a public bucket's public_key_raw). Resubmits
+ * the frame's whole bucket set because PATCH /admin/devices/:mac/buckets
+ * replaces it; a frame with any assigned bucket we can't unlock is skipped.
+ * Runs once per renderApp() - no loop: a frame already at the bucket's
+ * current version is left alone.
+ */
+async function rewrapStaleDeviceKeys(): Promise<void> {
+  for (const device of devicesCache) {
+    const assigned: string[] = device.bucket_ids || [];
+    if (!device.sharing_public_key || assigned.length === 0) continue;
+    const have: Record<string, number> = device.bucket_wrap_versions || {};
+    const stale = assigned.some((id) => {
+      const bucket = allBucketsCache.find((b) => b.id === id);
+      return !!bucket && (have[id] ?? 0) < (bucket.key_version ?? 1);
+    });
+    if (!stale) continue;
+
+    const devicePublicKeyRaw = fromBase64(device.sharing_public_key);
+    const keys: Record<string, WrappedKey> = {};
+    let allUnlocked = true;
+    for (const bucketId of assigned) {
+      const bucketKey = bucketAesKeys.get(bucketId);
+      if (!bucketKey) { allUnlocked = false; break; }
+      keys[bucketId] = await wrapKeyFor(devicePublicKeyRaw, await exportAesKeyRaw(bucketKey), HKDF_INFO_BUCKET_WRAP);
+    }
+    if (!allUnlocked) continue;
+
+    await apiFetch("/admin/devices/" + encodeURIComponent(device.mac) + "/buckets", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bucket_ids: assigned, keys }),
+    });
+    // Reflect it locally so a repeat call this session doesn't redo the work.
+    device.bucket_wrap_versions = Object.fromEntries(
+      assigned.map((id) => [id, allBucketsCache.find((b) => b.id === id)?.key_version ?? 1])
+    );
+  }
+}
+
 async function renderApp() {
   showMessage("app-message", "", "");
   renderClaimBanner();
@@ -3385,6 +3471,10 @@ async function renderApp() {
       })
   );
   renderDevicesTable(devices);
+  // Best-effort and off the render path: fixes up frames whose bucket wrap is
+  // missing/stale (after a key rotation by someone else, a re-claimed frame
+  // with a new keypair, ...) now that this session holds the bucket keys.
+  rewrapStaleDeviceKeys().catch((err) => console.warn("Couldn't refresh a frame's bucket keys:", err));
 
   // Split into three groups:
   //  - "My buckets" (is_owner true — an owned bucket that's ALSO public stays

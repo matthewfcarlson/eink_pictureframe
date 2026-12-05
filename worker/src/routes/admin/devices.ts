@@ -7,7 +7,7 @@ import { getRotationSnapshot, invalidateRotationCache } from "../../lib/rotation
 import { getThumbnailCiphertextB64 } from "../../lib/image-store";
 import { requireAdmin } from "../../lib/admin-middleware";
 import { assertBucketReadAccess } from "../../lib/bucket-access";
-import { deleteBucketKey, parseWrappedBucketKey, upsertBucketKey } from "../../lib/bucket-keys";
+import { MAX_BUCKETS_PER_DEVICE, deleteBucketKey, parseWrappedBucketKey, upsertBucketKey } from "../../lib/bucket-keys";
 import { MAX_DEVICE_LABEL, isValidMac, isValidP256PublicKeyB64, validateLabel } from "../../lib/validate";
 import { MAX_HISTORY_DAYS, getBatteryHistory } from "../../lib/battery-history";
 import { evaluateDeviceHealth, type DeviceHealth } from "../../lib/device-health";
@@ -89,9 +89,9 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
     }
     const user = c.var.user;
 
-    const existing = await c.env.DB.prepare("SELECT user_id FROM devices WHERE mac = ?")
+    const existing = await c.env.DB.prepare("SELECT user_id, secret FROM devices WHERE mac = ?")
       .bind(mac)
-      .first<{ user_id: string | null }>();
+      .first<{ user_id: string | null; secret: string | null }>();
     if (existing && existing.user_id !== user.id) {
       return c.json({ error: "Device already registered to another user" }, 409);
     }
@@ -123,6 +123,18 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
     // encrypted-buckets plan) — same out-of-band delivery pattern as `secret`.
     // COALESCE'd the same way: never overwritten once set by a stray claim
     // retry that omits it.
+    //
+    // A claim that binds a DIFFERENT secret than the one on file means the
+    // frame's NVS was wiped - and a wiped frame also generated a new P-256
+    // keypair. The stored public key is now stale, and (since
+    // recordDeviceSeen only fills a NULL key, it's pinned) would otherwise stay
+    // stale forever, so every bucket wrap made for the old key could never be
+    // opened again. Reset it (taking the claim's own key if it carried one,
+    // else the frame's next check-in fills it) and drop the dead device wraps;
+    // the owner's browser re-wraps them (client/admin.ts's
+    // rewrapStaleDeviceKeys) once the new key is known. Same secret re-sent
+    // (a label edit that re-posts it) changes nothing.
+    const secretChanged = !!existing && !!body.secret && existing.secret !== body.secret;
     await c.env.DB.prepare(
       `INSERT INTO devices (mac, user_id, label, secret, last_nonce, created_at, sharing_public_key)
        VALUES (?, ?, ?, ?, 0, ?, ?)
@@ -130,10 +142,15 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
          label = excluded.label,
          secret = COALESCE(excluded.secret, devices.secret),
          last_nonce = CASE WHEN excluded.secret IS NOT NULL THEN 0 ELSE devices.last_nonce END,
-         sharing_public_key = COALESCE(devices.sharing_public_key, excluded.sharing_public_key)`
+         sharing_public_key = CASE WHEN ? THEN excluded.sharing_public_key
+                                   ELSE COALESCE(devices.sharing_public_key, excluded.sharing_public_key) END`
     )
-      .bind(mac, user.id, label, body.secret ?? null, now, body.sharing_public_key ?? null)
+      .bind(mac, user.id, label, body.secret ?? null, now, body.sharing_public_key ?? null, secretChanged ? 1 : 0)
       .run();
+    if (secretChanged) {
+      await c.env.DB.prepare("DELETE FROM bucket_keys WHERE principal_type = 'device' AND principal_id = ?").bind(mac).run();
+      await invalidateRotationCache(c.env, mac);
+    }
 
     await invalidateDeviceCache(c.env, mac);
 
@@ -177,6 +194,26 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
       bucketIdsByMac.set(row.device_mac, list);
     }
 
+    // The highest key version each assigned bucket is wrapped for on each
+    // device, so the owner's browser can tell which frames hold a stale (or no)
+    // wrap after a rotation / re-claim and re-wrap them - rewrapStaleDeviceKeys.
+    const wrapRows =
+      rows.results.length > 0
+        ? await c.env.DB.prepare(
+            `SELECT principal_id AS device_mac, bucket_id, MAX(key_version) AS key_version FROM bucket_keys
+             WHERE principal_type = 'device' AND principal_id IN (${rows.results.map(() => "?").join(",")})
+             GROUP BY principal_id, bucket_id`
+          )
+            .bind(...rows.results.map((row) => row.mac))
+            .all<{ device_mac: string; bucket_id: string; key_version: number }>()
+        : { results: [] as { device_mac: string; bucket_id: string; key_version: number }[] };
+    const wrapVersionsByMac = new Map<string, Record<string, number>>();
+    for (const row of wrapRows.results) {
+      const map = wrapVersionsByMac.get(row.device_mac) ?? {};
+      map[row.bucket_id] = row.key_version;
+      wrapVersionsByMac.set(row.device_mac, map);
+    }
+
     const now = Math.floor(Date.now() / 1000);
     const devices = await Promise.all(
       rows.results.map(async ({ offline_alerted_at, low_battery_alerted_at, alerts_muted, ...row }) => ({
@@ -196,6 +233,7 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
           now
         )),
         bucket_ids: bucketIdsByMac.get(row.mac) ?? [],
+        bucket_wrap_versions: wrapVersionsByMac.get(row.mac) ?? {},
         current_image: await buildCurrentImage(c.env, row.mac, (row.board as string | null) ?? null),
       }))
     );
@@ -279,6 +317,12 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
       .json<{ bucket_ids?: string[]; keys?: Record<string, unknown> }>()
       .catch(() => ({}) as never);
     if (!Array.isArray(body.bucket_ids)) return c.json({ error: "bucket_ids must be an array" }, 400);
+    // The frame holds one unwrapped key per assigned bucket in RAM
+    // (firmware MAX_BUCKET_KEYS) and silently ignores any beyond that, so
+    // refuse the assignment instead of letting some buckets never show.
+    if (new Set(body.bucket_ids).size > MAX_BUCKETS_PER_DEVICE) {
+      return c.json({ error: `A frame can subscribe to at most ${MAX_BUCKETS_PER_DEVICE} buckets` }, 400);
+    }
 
     const row = await c.env.DB.prepare("SELECT user_id FROM devices WHERE mac = ?")
       .bind(mac)
