@@ -351,10 +351,10 @@ variants; the client sends it as `pipeline_version` on upload and
 reencrypt-image (absent = 1). The gallery shows a small yellow ↻ badge on
 any tile below the current version (`outdatedPipelineBadge`). Bump the
 constant whenever a pipeline change alters output (tone curve, palette,
-dither), and every older photo gets flagged. Currently 4; everything
+dither), and every older photo gets flagged. Currently 5; everything
 uploaded before cropped sources is 1, 2 is cropped sources with the old
 color pipeline, 3 the tone stage + measured-ink matching, 4 the fixed
-serpentine/damped dither. A key rotation re-renders, so it
+serpentine/damped dither, 5 the reworked tone stage (below). A key rotation re-renders, so it
 brings images up to the rotating client's version. A bucket with outdated
 photos also shows "Re-render them…" (writers only): `rerenderOutdatedImages`
 re-runs the current pipeline per image from its cropped source (raw original
@@ -374,8 +374,11 @@ out `Retry-After` and continues (`withRateLimitRetry`) instead of failing.
 **Color pipeline (v3)** (`lib/dither.ts`'s `enhanceAndDither`, shared by
 every upload path): `lib/tone.ts`'s `prepareForPanel` analyzes each photo's
 luma histogram and applies only what it needs (auto-levels capped at ~1.5x
-stretch, an always-slight midtone brighten that pulls dark photos further,
-an S-curve only for flat photos), a 1.2x saturation boost, then maps every
+stretch, a midtone gamma that lifts dark photos but slightly darkens
+already-bright ones, a baseline S-curve on every photo with more for flat
+ones), a 1.35x saturation boost (v5; v3/v4 were gentler: gamma floor 1.08,
+S-curve only for flat photos, 1.2x - faces washed out pale on the 7.09"
+panel in side-by-side tests), then maps every
 channel linearly into the panel's measured black..white so photo-white lands
 on paper-white. It then error-diffuses against the measured inks
 (`PANEL_APPEARANCE`, not ideal RGB) with OKLab nearest-color, hue terms

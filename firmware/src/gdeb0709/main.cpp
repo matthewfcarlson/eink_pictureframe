@@ -70,6 +70,22 @@ void runConfigMode() {
 static void runTestPattern() {
     if (!display.begin()) return;
     display.clear(Spectra6Color::WHITE);
+#ifdef GDEB0709_SWATCHES
+    // Colour-calibration card: six large flat ink swatches (2 columns x 3
+    // rows), each labelled, with a white margin so a gray card / paper can sit
+    // in frame. Photograph in even daylight and sample the swatch centres.
+    const uint8_t inks[6] = {Spectra6Color::BLACK, Spectra6Color::WHITE, Spectra6Color::YELLOW,
+                             Spectra6Color::RED, Spectra6Color::BLUE, Spectra6Color::GREEN};
+    const char* names[6] = {"BLACK", "WHITE", "YELLOW", "RED", "BLUE", "GREEN"};
+    for (int i = 0; i < 6; i++) {
+        int x0 = 80 + (i % 2) * 560, y0 = 80 + (i / 2) * 500;
+        for (int y = y0; y < y0 + 440; y++)
+            for (int x = x0; x < x0 + 480; x++) display.setPixel(x, y, inks[i]);
+        display.drawString(x0 + 10, y0 + 450, names[i], Spectra6Color::BLACK, 5);
+    }
+    display.refresh();
+    while (true) delay(1000);
+#endif
     const uint8_t bars[6] = {Spectra6Color::BLACK, Spectra6Color::RED, Spectra6Color::YELLOW,
                              Spectra6Color::GREEN, Spectra6Color::BLUE, Spectra6Color::WHITE};
     for (int b = 0; b < 6; b++)

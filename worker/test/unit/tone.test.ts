@@ -11,12 +11,13 @@ function flatHistogram(lo: number, hi: number, count = 25600): Uint32Array {
 }
 
 describe("analyzeTone / buildToneLut", () => {
-  it("leaves a full-range, well-exposed photo nearly alone: no stretch, no S-curve, only the slight brighten", () => {
+  it("leaves a full-range, well-exposed photo's levels alone: no stretch, baseline S-curve, mid-gray gamma floor", () => {
     const t = analyzeTone(flatHistogram(0, 255));
     expect(t.blackPoint).toBeLessThanOrEqual(2);
     expect(t.whitePoint).toBeGreaterThanOrEqual(253);
-    expect(t.sCurve).toBe(0);
-    expect(t.gamma).toBeCloseTo(1.08, 2);
+    expect(t.sCurve).toBeCloseTo(0.35, 2);
+    expect(t.gamma).toBeGreaterThanOrEqual(0.9);
+    expect(t.gamma).toBeLessThanOrEqual(0.95);
   });
 
   it("stretches a washed-out photo, but never more than the clip limit", () => {
@@ -33,9 +34,9 @@ describe("analyzeTone / buildToneLut", () => {
     expect(darkLut[60]!).toBeGreaterThan(60);
   });
 
-  it("adds contrast only to a flat photo", () => {
-    expect(analyzeTone(flatHistogram(100, 150)).sCurve).toBeGreaterThan(0);
-    expect(analyzeTone(flatHistogram(0, 255)).sCurve).toBe(0);
+  it("gives every photo baseline contrast and a flat photo more", () => {
+    expect(analyzeTone(flatHistogram(0, 255)).sCurve).toBeCloseTo(0.35, 2);
+    expect(analyzeTone(flatHistogram(100, 150)).sCurve).toBeGreaterThan(0.35);
   });
 
   it("always builds a monotonic curve from 0 to 255", () => {

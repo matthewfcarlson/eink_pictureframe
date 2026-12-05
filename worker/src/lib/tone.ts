@@ -10,9 +10,10 @@ import type { Rgb } from "./palette";
  *  1. Levels: stretch the luma range to full scale, but only as far as the
  *     photo needs it — a photo already spanning ~0-255 is left alone, and
  *     the gain is capped so a nearly flat image isn't blown out.
- *  2. Brighten: a gamma lift that always brightens slightly and pulls a
- *     dark photo's median partway toward mid-gray.
- *  3. Contrast: a gentle S-curve, only for photos whose luma spread is low.
+ *  2. Brighten: a gamma that pulls a dark photo's median partway toward
+ *     mid-gray, and (v5) slightly darkens already-bright midtones.
+ *  3. Contrast: an S-curve - a moderate baseline for every photo (v5), more
+ *     for photos whose luma spread is low.
  *
  * All three are the same curve for every channel, so they're baked into one
  * 256-entry LUT (hue-preserving, cheap). Saturation then gets a mild boost,
@@ -31,7 +32,15 @@ const LEVELS_MAX_CLIP = 44;
 
 // Brighten: always at least this gamma (>1 brightens), and pull the median
 // this fraction of the way toward MID_GRAY, up to MAX_GAMMA.
-const MIN_GAMMA = 1.08;
+// (v5: floor lowered from 1.08 to 0.9 - for a photo whose median is already at
+// or above mid-gray this now darkens the midtones slightly instead of
+// lifting them, which keeps skin from washing out into the panel's pale
+// paper white. Dark photos are still pulled up as before.)
+const MIN_GAMMA = 0.9;
+// v5: subtracted from the median-pull gamma before clamping, so ordinary
+// mid-exposed photos land near MIN_GAMMA (the tested "B" look) while dark
+// photos still get most of their lift.
+const GAMMA_OFFSET = 0.08;
 const MAX_GAMMA = 1.6;
 const MID_GRAY = 0.5;
 const MEDIAN_PULL = 0.5;
@@ -40,9 +49,12 @@ const MEDIAN_PULL = 0.5;
 // deviation (normalized 0-1) up to MAX_S_CURVE at FLAT_STD_LOW and below.
 const FLAT_STD_HIGH = 0.2;
 const FLAT_STD_LOW = 0.1;
-const MAX_S_CURVE = 0.4;
+// v5: every photo gets at least BASE_S_CURVE of contrast; flat photos ramp up
+// to MAX_S_CURVE.
+const BASE_S_CURVE = 0.35;
+const MAX_S_CURVE = 0.5;
 
-export const TONE_SATURATION = 1.2;
+export const TONE_SATURATION = 1.35;
 
 export interface ToneAnalysis {
   blackPoint: number;
@@ -73,7 +85,7 @@ function percentile(histogram: Uint32Array, total: number, fraction: number): nu
 export function analyzeTone(histogram: Uint32Array): ToneAnalysis {
   let total = 0;
   for (let i = 0; i < 256; i++) total += histogram[i]!;
-  if (total === 0) return { blackPoint: 0, whitePoint: 255, gamma: MIN_GAMMA, sCurve: 0 };
+  if (total === 0) return { blackPoint: 0, whitePoint: 255, gamma: MIN_GAMMA, sCurve: BASE_S_CURVE };
 
   const low = percentile(histogram, total, LEVELS_LOW_PERCENTILE);
   const high = percentile(histogram, total, LEVELS_HIGH_PERCENTILE);
@@ -97,9 +109,9 @@ export function analyzeTone(histogram: Uint32Array): ToneAnalysis {
   // gamma so that median^(1/gamma) lands MEDIAN_PULL of the way to MID_GRAY.
   const target = median + (MID_GRAY - median) * MEDIAN_PULL;
   const wanted = median > 0 && median < 1 && target > 0 && target < 1 ? Math.log(median) / Math.log(target) : MIN_GAMMA;
-  const gamma = clamp(wanted, MIN_GAMMA, MAX_GAMMA);
+  const gamma = clamp(wanted - GAMMA_OFFSET, MIN_GAMMA, MAX_GAMMA);
 
-  const sCurve = clamp((FLAT_STD_HIGH - std) / (FLAT_STD_HIGH - FLAT_STD_LOW), 0, 1) * MAX_S_CURVE;
+  const sCurve = BASE_S_CURVE + clamp((FLAT_STD_HIGH - std) / (FLAT_STD_HIGH - FLAT_STD_LOW), 0, 1) * (MAX_S_CURVE - BASE_S_CURVE);
   return { blackPoint, whitePoint, gamma, sCurve };
 }
 

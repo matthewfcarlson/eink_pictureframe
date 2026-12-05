@@ -84,8 +84,11 @@ export const DEFAULT_BOARD_ID: BoardId = "ee02-13in3";
  *       pure-RGB targets.
  *   4 - dithering is fixed (dither.ts's PIPELINE_DITHER: serpentine
  *       Floyd-Steinberg at 85% strength) instead of a per-upload choice.
+ *   5 - tone stage reworked after side-by-side tests on a real 7.09" panel:
+ *       gamma floor 0.9 (was 1.08), baseline S-curve 0.35 on every photo,
+ *       saturation 1.35 (was 1.2). Faces/skin were washing out pale.
  */
-export const IMAGE_PIPELINE_VERSION = 4;
+export const IMAGE_PIPELINE_VERSION = 5;
 
 export type DitherAlgorithm = "floyd_steinberg" | "atkinson" | "ordered";
 export const DITHER_ALGORITHMS: DitherAlgorithm[] = ["floyd_steinberg", "atkinson", "ordered"];
