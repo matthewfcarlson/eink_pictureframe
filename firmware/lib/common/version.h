@@ -17,6 +17,6 @@
  *      roll it out — there's no shared "every device" tier, see CLAUDE.md's
  *      OTA section.
  */
-#define FIRMWARE_VERSION "0.5.4"
+#define FIRMWARE_VERSION "0.5.5"
 
 #endif // FIRMWARE_VERSION_H
