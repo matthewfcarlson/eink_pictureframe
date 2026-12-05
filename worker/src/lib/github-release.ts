@@ -10,6 +10,8 @@ import type { Env } from "../types";
 export const FIRMWARE_ASSET_NAMES: Record<string, string> = {
   "ee02-13in3": "firmware-ee02-13in3.bin",
   "ee04-7in3": "firmware-ee04-7in3.bin",
+  "ee02-7in09": "firmware-ee02-7in09.bin",
+  "133c02-7in09": "firmware-133c02-7in09.bin",
 };
 
 export const KNOWN_BOARDS = Object.keys(FIRMWARE_ASSET_NAMES);

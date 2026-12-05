@@ -8,7 +8,7 @@
 // sync with each board's firmware/src/<board>/config.h DISPLAY_WIDTH/HEIGHT
 // and the same vocabulary used by devices.board/firmware_releases.board
 // (see lib/github-release.ts's FIRMWARE_ASSET_NAMES).
-export type BoardId = "ee02-13in3" | "ee04-7in3";
+export type BoardId = "ee02-13in3" | "ee04-7in3" | "ee02-7in09";
 
 /**
  * `displayWidth`/`displayHeight`: the final packed-buffer geometry the
@@ -32,7 +32,30 @@ export interface BoardGeometry {
 export const BOARD_GEOMETRY: Record<BoardId, BoardGeometry> = {
   "ee02-13in3": { displayWidth: 1600, displayHeight: 1200, needsRotation: true },
   "ee04-7in3": { displayWidth: 800, displayHeight: 480, needsRotation: true },
+  // Good Display GDEB0709E01 (7.09", 1200x1600), driven in its native
+  // portrait orientation - the first board with needsRotation: false.
+  "ee02-7in09": { displayWidth: 1200, displayHeight: 1600, needsRotation: false },
 };
+
+/**
+ * Firmware board ids that are a different *firmware build* but render
+ * identically to an existing BoardId, so they share its image variants
+ * instead of doubling every upload's work and storage. "133c02-7in09" is the
+ * Good Display ESP32-133C02 dev kit carrying the same 7.09" panel as
+ * "ee02-7in09" - only pins/battery differ, which matters to firmware
+ * (own OTA asset, see github-release.ts) but not to pixels.
+ */
+export const IMAGE_BOARD_ALIASES: Record<string, BoardId> = {
+  "133c02-7in09": "ee02-7in09",
+};
+
+/** Maps a device-reported X-Device-Board to the BoardId whose image variants
+ *  it should be served; unknown/missing falls back to DEFAULT_BOARD_ID. */
+export function resolveImageBoard(reported: string | null | undefined): BoardId {
+  if (!reported) return DEFAULT_BOARD_ID;
+  if (isValidBoardId(reported)) return reported;
+  return IMAGE_BOARD_ALIASES[reported] ?? DEFAULT_BOARD_ID;
+}
 
 export const BOARD_IDS = Object.keys(BOARD_GEOMETRY) as BoardId[];
 

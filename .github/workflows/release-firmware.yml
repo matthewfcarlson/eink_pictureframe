@@ -40,12 +40,14 @@ jobs:
 
       - name: Build firmware
         working-directory: firmware
-        run: pio run -e ee02-13in3 -e ee04-7in3
+        run: pio run -e ee02-13in3 -e ee04-7in3 -e ee02-7in09 -e 133c02-7in09
 
       - name: Rename build artifacts
         run: |
           cp firmware/.pio/build/ee02-13in3/firmware.bin firmware-ee02-13in3.bin
           cp firmware/.pio/build/ee04-7in3/firmware.bin firmware-ee04-7in3.bin
+          cp firmware/.pio/build/ee02-7in09/firmware.bin firmware-ee02-7in09.bin
+          cp firmware/.pio/build/133c02-7in09/firmware.bin firmware-133c02-7in09.bin
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
@@ -53,4 +55,6 @@ jobs:
           files: |
             firmware-ee02-13in3.bin
             firmware-ee04-7in3.bin
+            firmware-ee02-7in09.bin
+            firmware-133c02-7in09.bin
           generate_release_notes: true

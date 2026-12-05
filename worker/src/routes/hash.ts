@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { DEFAULT_DEVICE_KEY, DEFAULT_BOARD_ID, isValidBoardId, type Env } from "../types";
+import { DEFAULT_DEVICE_KEY, resolveImageBoard, type Env } from "../types";
 import { normalizeMac } from "../lib/mac";
 import { resolveDeviceKey } from "../lib/auth-device";
 import { verifyDeviceSignature } from "../lib/device-signature";
@@ -34,7 +34,7 @@ export function registerHashRoute(app: Hono<{ Bindings: Env }>) {
     const deviceKey = lookup.deviceKey;
 
     const reportedBoard = c.req.header("X-Device-Board");
-    const board = reportedBoard && isValidBoardId(reportedBoard) ? reportedBoard : DEFAULT_BOARD_ID;
+    const board = resolveImageBoard(reportedBoard);
 
     if (deviceKey !== DEFAULT_DEVICE_KEY) {
       const valid = await verifyDeviceSignature(

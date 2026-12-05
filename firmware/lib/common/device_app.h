@@ -158,6 +158,11 @@ inline String getMACAddressClean() {
  * Returns voltage in volts (e.g., 3.85), or -1.0 if reading seems invalid.
  */
 inline float readBatteryVoltage() {
+#ifndef PIN_BATTERY_ADC
+    // Boards with no battery circuit (e.g. the 133c02-7in09 dev kit) don't
+    // define the ADC pins; -1 means "no reading" to every caller.
+    return -1.0;
+#else
     pinMode(PIN_ADC_ENABLE, OUTPUT);
     digitalWrite(PIN_ADC_ENABLE, HIGH);
     delay(10);  // Let the ADC circuit stabilize
@@ -181,6 +186,7 @@ inline float readBatteryVoltage() {
 
     Serial.printf("Battery: ADC=%.0f, voltage=%.2fV\n", avgAdc, voltage);
     return voltage;
+#endif
 }
 
 inline String bytesToHex(const uint8_t* bytes, size_t len) {
@@ -956,14 +962,25 @@ inline bool wasDeepSleepWakeup() {
 
 #define CONFIG_BUTTON_HOLD_MS 1000
 
-inline bool checkConfigButton() {
-    pinMode(PIN_BUTTON_1, INPUT_PULLUP);
+// Boards whose config button reads HIGH when pressed (e.g. the 133c02-7in09
+// dev kit's SW2) define PIN_BUTTON_ACTIVE_HIGH; the default is active LOW with
+// the internal pull-up, as on EE02/EE04.
+#ifdef PIN_BUTTON_ACTIVE_HIGH
+#define CONFIG_BUTTON_PRESSED_LEVEL HIGH
+#define CONFIG_BUTTON_PIN_MODE INPUT_PULLDOWN
+#else
+#define CONFIG_BUTTON_PRESSED_LEVEL LOW
+#define CONFIG_BUTTON_PIN_MODE INPUT_PULLUP
+#endif
 
-    if (digitalRead(PIN_BUTTON_1) == LOW) {
+inline bool checkConfigButton() {
+    pinMode(PIN_BUTTON_1, CONFIG_BUTTON_PIN_MODE);
+
+    if (digitalRead(PIN_BUTTON_1) == CONFIG_BUTTON_PRESSED_LEVEL) {
         Serial.println("Config button pressed - hold for 1 second to enter config mode...");
 
         uint32_t startTime = millis();
-        while (digitalRead(PIN_BUTTON_1) == LOW) {
+        while (digitalRead(PIN_BUTTON_1) == CONFIG_BUTTON_PRESSED_LEVEL) {
             if (millis() - startTime >= CONFIG_BUTTON_HOLD_MS) {
                 Serial.println("*** CONFIG BUTTON HELD - Entering config mode ***");
                 return true;

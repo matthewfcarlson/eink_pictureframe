@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { DEFAULT_BOARD_ID, isValidBoardId, type Env } from "../../types";
+import { resolveImageBoard, type Env } from "../../types";
 import { normalizeMac } from "../../lib/mac";
 import { invalidateDeviceCache } from "../../lib/auth-device";
 import { invalidateFirmwareTargetCache, setFirmwareChannel } from "../../lib/firmware-target";
@@ -47,7 +47,7 @@ async function buildCurrentImage(env: Env, deviceKey: string, deviceBoard: strin
   // isn't necessarily rendered the same way for every device subscribed to
   // that bucket). Falls back to DEFAULT_BOARD_ID if this device hasn't
   // self-reported one yet.
-  const board = deviceBoard && isValidBoardId(deviceBoard) ? deviceBoard : DEFAULT_BOARD_ID;
+  const board = resolveImageBoard(deviceBoard);
   return {
     id: image.id,
     filename: image.filename,

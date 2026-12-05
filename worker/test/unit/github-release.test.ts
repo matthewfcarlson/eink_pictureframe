@@ -30,11 +30,14 @@ describe("resolveBoardAsset", () => {
 
   it("resolves each known board independently out of the same multi-asset release", () => {
     const rel = release([
-      { name: "firmware-ee02-13in3.bin", browser_download_url: "https://example/ee02.bin", size: 100 },
-      { name: "firmware-ee04-7in3.bin", browser_download_url: "https://example/ee04.bin", size: 200 },
+      { name: "firmware-ee02-13in3.bin", browser_download_url: "https://example/ee02-13in3.bin", size: 100 },
+      { name: "firmware-ee04-7in3.bin", browser_download_url: "https://example/ee04-7in3.bin", size: 200 },
+      { name: "firmware-ee02-7in09.bin", browser_download_url: "https://example/ee02-7in09.bin", size: 300 },
+      { name: "firmware-133c02-7in09.bin", browser_download_url: "https://example/133c02-7in09.bin", size: 400 },
     ]);
     for (const board of Object.keys(FIRMWARE_ASSET_NAMES)) {
-      expect(resolveBoardAsset(rel, board)?.downloadUrl).toContain(board.startsWith("ee02") ? "ee02" : "ee04");
+      // Each board resolves to exactly its own asset, not a prefix-sibling's.
+      expect(resolveBoardAsset(rel, board)?.downloadUrl).toBe(`https://example/${board}.bin`);
     }
   });
 

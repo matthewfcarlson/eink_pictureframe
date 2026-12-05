@@ -552,3 +552,13 @@ For battery operation, increase the sleep interval to maximize battery life. At 
 - EE02 display driver based on [esphome-bigink](https://github.com/acegallagher/esphome-bigink)
 - EE04 display driver ported from Seeed's [Seeed_GFX](https://github.com/Seeed-Studio/Seeed_GFX) library's ED2208 driver profile
 - Image processing based on the GooDisplay project in `~/eink`
+
+## GDEB0709E01 (7.09") targets — experimental
+
+`133c02-7in09` (Good Display ESP32-133C02 dev kit, no battery) and
+`ee02-7in09` (same panel on the EE02 carrier) share `src/gdeb0709/`. Never
+run on hardware yet. Bring-up: flash `133c02-7in09`, watch serial for
+`GDEB0709: init complete` and the refresh timing; config mode should paint
+the setup screen upright. Check: both halves update (left/right split at
+column 600), colors, BUSY polarity (LOW = busy), and that holding SW2 (IO12, active HIGH) at boot
+enters config mode. Pins come from Good Display's demo/manual, not measured. Confirm the dev kit's PSRAM/flash match (octal PSRAM, 16 MB).

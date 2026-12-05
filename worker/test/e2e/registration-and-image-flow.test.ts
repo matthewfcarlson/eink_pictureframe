@@ -205,6 +205,7 @@ describe("simulator e2e: one bucket serves both EE02 and EE04 devices", () => {
     const uploadVariants = {
       "ee02-13in3": { packedHash: ee02Image.packedHash, packed: await aesGcmEncryptBlob(bucketKey, ee02Image.packed), thumb: await aesGcmEncryptBlob(bucketKey, buildDummyBlob("thumb-ee02")) },
       "ee04-7in3": { packedHash: ee04Image.packedHash, packed: await aesGcmEncryptBlob(bucketKey, ee04Image.packed), thumb: await aesGcmEncryptBlob(bucketKey, buildDummyBlob("thumb-ee04")) },
+      "ee02-7in09": { packedHash: ee02Image.packedHash, packed: await aesGcmEncryptBlob(bucketKey, ee02Image.packed), thumb: await aesGcmEncryptBlob(bucketKey, buildDummyBlob("thumb-ee02-7in09")) },
     };
     await admin.uploadImage(bucketId, "e2e-test.bin", { raw: rawCiphertext, variants: uploadVariants, contentHash: CONTENT_HASH });
 

@@ -9,6 +9,20 @@ API. Two boards are supported:
 - **EE04**: a second board, drives a 7.3" Six-Color 800×480 panel via a
   single ED2208 controller.
 
+Two more **experimental, hardware-unverified** targets drive Good Display's
+7.09" GDEB0709E01 (1200x1600 portrait Spectra 6, dual controller) from one
+driver, `firmware/src/gdeb0709/`, selected by `TARGET_*` flag:
+`133c02-7in09` (Good Display ESP32-133C02 dev kit, no battery circuit;
+temporary bring-up) and `ee02-7in09` (the same panel on the EE02 carrier, the
+intended end state). Init values are Good Display's own GDEB0709E01 demo, not
+the 13.3" ones; see `GDEB0709E01-COMPATIBILITY.md`. The Worker treats them as
+one image board, `ee02-7in09` (`needsRotation: false`); `133c02-7in09` is an
+alias (`IMAGE_BOARD_ALIASES`/`resolveImageBoard()` in
+`lib/media-constants.ts`) so uploads render one extra variant, not two, while
+each still has its own OTA asset. Images uploaded before this board existed
+have no `ee02-7in09` variant and show the "no images" QR on these devices
+until re-uploaded.
+
 Reference docs:
 - Seeed EE02 getting-started: https://wiki.seeedstudio.com/getting_started_with_ee02/
 - Seeed EE04 battery ADC circuit: https://wiki.seeedstudio.com/epaper_ee04/

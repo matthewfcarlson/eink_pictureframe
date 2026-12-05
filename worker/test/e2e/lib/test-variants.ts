@@ -30,5 +30,8 @@ export async function buildBothBoardVariants(
   return {
     "ee02-13in3": { packedHash: ee02.packedHash, packed: ee02Packed, thumb, ...(await cropped("ee02-13in3")) },
     "ee04-7in3": { packedHash: ee04.packedHash, packed: ee04Packed, thumb, ...(await cropped("ee04-7in3")) },
+    // Same bytes as ee02: the Worker never inspects packed contents, and the
+    // 7.09" geometry differs only in size.
+    "ee02-7in09": { packedHash: ee02.packedHash, packed: ee02Packed, thumb, ...(await cropped("ee02-7in09")) },
   };
 }

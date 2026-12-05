@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { DEFAULT_DEVICE_KEY, DEFAULT_BOARD_ID, isValidBoardId, type Env } from "../types";
+import { DEFAULT_DEVICE_KEY, resolveImageBoard, type Env } from "../types";
 import { normalizeMac } from "../lib/mac";
 import { resolveDeviceKey } from "../lib/auth-device";
 import { verifyDeviceSignature } from "../lib/device-signature";
@@ -46,7 +46,7 @@ export function registerImagePackedRoute(app: Hono<{ Bindings: Env }>) {
     // — same bootstrap-safe pattern device-config.ts uses (an unregistered
     // device has no devices row yet for that column to live in at all).
     const reportedBoard = c.req.header("X-Device-Board");
-    const board = reportedBoard && isValidBoardId(reportedBoard) ? reportedBoard : DEFAULT_BOARD_ID;
+    const board = resolveImageBoard(reportedBoard);
 
     // A registered device's mac isn't enough on its own — see lib/device-signature.ts.
     // Without this, anyone who knows/guesses a registered mac could impersonate that
