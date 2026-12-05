@@ -8,6 +8,8 @@
 *.JPG
 *.JPEG
 *.PNG
+# ...but the site's own icon is source, not a user photo
+!worker/public/static/apple-touch-icon.png
 
 # Node / Cloudflare Workers (worker/)
 worker/node_modules/

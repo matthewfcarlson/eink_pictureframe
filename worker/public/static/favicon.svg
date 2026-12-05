@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- A picture frame holding an e-ink screen: a dark bezel, paper-white display,
+       and a tiny landscape in the panel's own inks (blue sky, yellow sun, green hill, red roof). -->
+  <rect x="4" y="4" width="56" height="56" rx="10" fill="#241f1a"/>
+  <rect x="11" y="11" width="42" height="42" rx="3" fill="#f7f3ea"/>
+  <rect x="11" y="11" width="42" height="24" rx="3" fill="#2f5fb3"/>
+  <rect x="11" y="28" width="42" height="7" fill="#2f5fb3"/>
+  <circle cx="42" cy="22" r="5.5" fill="#f2c230"/>
+  <path d="M11 53V40c8-9 18-9 26-2 6 5 11 5 16 2v13z" fill="#2e8b57"/>
+  <path d="M19 47v-6l5-4 5 4v6z" fill="#f7f3ea"/>
+  <path d="M17.5 41.5 24 36l6.5 5.5z" fill="#c8372d"/>
+</svg>
