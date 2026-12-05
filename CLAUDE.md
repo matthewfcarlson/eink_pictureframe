@@ -305,7 +305,11 @@ tight, worth watching before adding more.
 - Rotating a bucket's key re-derives each board's variant from that board's
   stored **cropped source** (below), so a custom crop survives. Images
   uploaded before cropped sources existed have none and are re-cropped
-  centered/no-zoom from the raw original (that crop is then stored). Cosmetic,
+  centered/no-zoom from the raw original (that crop is then stored). A board
+  added later (e.g. `ee02-7in09`) with no crop of its own first borrows the
+  stored crop of another board with the *same upright size* (`findCropSibling`
+  in `client/admin.ts`) so the framing survives; only a board with no such
+  sibling (EE04's 3:5) falls back to centered. Cosmetic,
   not a security issue.
 - The upload crop UI shows one reference board's aspect ratio (EE02's
   portrait 3:4); the other board's variant is derived from the same

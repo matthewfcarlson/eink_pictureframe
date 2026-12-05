@@ -36,7 +36,7 @@ import {
 } from "./crypto";
 import { DEFAULT_CROP, decodeToBoardBuffer, resizeForStorage, type CropParams } from "./decode";
 import { PIPELINE_DITHER_NAME, computeHash16, enhanceAndDither, packToNibbles } from "../lib/dither";
-import { BOARD_IDS, DEFAULT_BOARD_ID, IMAGE_PIPELINE_VERSION, type BoardId } from "../lib/media-constants";
+import { BOARD_GEOMETRY, BOARD_IDS, DEFAULT_BOARD_ID, IMAGE_PIPELINE_VERSION, type BoardId } from "../lib/media-constants";
 import { compressPackedForUpload } from "./compress";
 import { populateTimezoneSelect, selectedOffsetMinutes } from "./timezones";
 import { makeCroppedSourceJpeg, makeThumbnailJpeg } from "./thumbnail";
@@ -2524,12 +2524,18 @@ async function renderStoredImageVariants(
   getRawOriginal: () => Promise<Uint8Array>
 ): Promise<void> {
   formData.set("pipeline_version", String(IMAGE_PIPELINE_VERSION));
+  // Every board's stored crop up front, so a board with none (e.g. added
+  // after this photo was last rendered) can borrow a same-shaped sibling's.
+  const stored = new Map<BoardId, Uint8Array | null>(
+    await Promise.all(BOARD_IDS.map(async (b) => [b, await fetchCroppedSource(imageId, b, readKey)] as const))
+  );
   await Promise.all(
     BOARD_IDS.map(async (board) => {
       // The stored crop is already exactly this board's upright size, so
       // decodeToBoardBuffer's cover-fit is a 1:1 draw - DEFAULT_CROP only
       // matters on the raw-original fallback.
-      const storedCrop = await fetchCroppedSource(imageId, board, readKey);
+      const sibling = stored.get(board) ? null : findCropSibling(board, (b) => !!stored.get(b));
+      const storedCrop = stored.get(board) ?? (sibling ? stored.get(sibling)! : null);
       const source = storedCrop ?? (await getRawOriginal());
       const landscape = await decodeToBoardBuffer(new Blob([new Uint8Array(source)]), DEFAULT_CROP, board);
       const { upright } = landscape;
@@ -2564,6 +2570,24 @@ async function renderStoredImageVariants(
       formData.set(`cropped__${board}`, new Blob([new Uint8Array(croppedCiphertext)]), `cropped-${board}.bin`);
     })
   );
+}
+
+/** A board's upright (as-mounted) pixel size. */
+function uprightSize(board: BoardId): string {
+  const g = BOARD_GEOMETRY[board];
+  return g.needsRotation ? g.displayHeight + "x" + g.displayWidth : g.displayWidth + "x" + g.displayHeight;
+}
+
+/**
+ * For a board with no stored crop of its own: another board with a stored
+ * crop at the *same* upright size (e.g. the 7.09" ee02-7in09 and ee02-13in3
+ * are both 1200x1600), whose crop can be reused byte-for-byte so the user's
+ * framing survives. null = no such board, so the raw original has to be
+ * re-cropped centered. (Call only for a board that has no crop itself.)
+ */
+function findCropSibling(board: BoardId, hasCrop: (b: BoardId) => boolean): BoardId | null {
+  const size = uprightSize(board);
+  return BOARD_IDS.find((o) => o !== board && hasCrop(o) && uprightSize(o) === size) ?? null;
 }
 
 /** Re-renders one already-stored image with the current pipeline, under the
@@ -2611,12 +2635,17 @@ async function rerenderOutdatedImages(bucketId: string) {
     return;
   }
 
-  const withoutCrop = outdated.filter((img) => BOARD_IDS.some((board) => !img.variants?.[board]?.cropped_bytes)).length;
+  // Photos where some board would lose its framing: no stored crop and no
+  // same-shaped sibling to borrow one from, so it's re-cropped centered.
+  const hasCrop = (img: any) => (b: BoardId) => !!img.variants?.[b]?.cropped_bytes;
+  const withoutCrop = outdated.filter((img) =>
+    BOARD_IDS.some((b) => !hasCrop(img)(b) && !findCropSibling(b, hasCrop(img)))
+  ).length;
   const proceed = confirm(
     "Re-render " + outdated.length + (outdated.length === 1 ? " photo" : " photos") + " with the latest image processing? " +
       "Each one is downloaded, processed in this browser and re-uploaded, so a large bucket takes a while." +
       (withoutCrop > 0
-        ? "\n\n" + withoutCrop + " of them were uploaded before crops were saved, so they'll be re-cropped centered with no zoom. " +
+        ? "\n\n" + withoutCrop + " of them have no saved crop for at least one display, so that display will be re-cropped centered with no zoom. " +
           "Re-upload those instead if you want to keep a custom crop."
         : "")
   );
