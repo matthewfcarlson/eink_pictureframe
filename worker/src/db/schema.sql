@@ -70,7 +70,11 @@ CREATE TABLE devices (
   alerts_muted                INTEGER NOT NULL DEFAULT 0,
   -- When the next "still offline" reminder is due (migrations/0027); NULL
   -- on an alerted device counts as due, cleared on recovery.
-  next_reminder_at            INTEGER
+  next_reminder_at            INTEGER,
+  -- When a crash email last went out for this device (migrations/0032); at most
+  -- one per CRASH_EMAIL_MIN_INTERVAL_SECONDS per kind. See lib/crash-email.ts.
+  last_crash_email_at         INTEGER,
+  last_ota_email_at           INTEGER  -- same, for failed OTA updates
 );
 
 -- Image buckets: independently-owned, shareable entities a device subscribes to

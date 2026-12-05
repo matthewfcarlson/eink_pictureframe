@@ -49,13 +49,13 @@ export function publicBaseUrl(env: Env, requestUrl?: string): string | null {
   return requestUrl ? new URL(requestUrl).origin : null;
 }
 
-function escapeHtml(s: string): string {
+export function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
 
 /** Device labels are free text — keep CR/LF (header injection) and other
  *  control characters out of the Subject. */
-function headerSafe(s: string): string {
+export function headerSafe(s: string): string {
   return s.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
 }
 
@@ -80,7 +80,7 @@ export interface EmailContent {
   headers: Record<string, string>;
 }
 
-function layoutHtml(paragraphs: string[], footer: string): string {
+export function layoutHtml(paragraphs: string[], footer: string): string {
   return (
     '<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.5;color:#222;max-width:560px;">' +
     paragraphs.map((p) => '<p style="margin:0 0 12px;">' + p + "</p>").join("") +

@@ -562,6 +562,20 @@ than retrying every hour, at the cost of a failed alert never being retried.
 entirely. `GET /admin/devices` returns the same `health` evaluation, shown as
 an "overdue" badge.
 
+**Crash and failed-update emails** (`lib/crash-email.ts`, `0032_crash_email.sql`):
+when a frame's `POST /crash_report` stores a real crash, a rolled-back update,
+or an OTA that failed to install (download/signature/flash error), its owner's
+verified addresses get one email (same opt-in and one-click unsubscribe as the
+health alerts; email only, no webhooks). **At most one per device per 7 days per
+kind** (`devices.last_crash_email_at` for crashes + rollbacks,
+`last_ota_email_at` for failed updates — a crash doesn't hold back a
+failed-update notice), claimed with a conditional `UPDATE` before sending so
+simultaneous reports can't double-send; a failed send isn't retried
+(`last_error` on the recipient). Not emailed: bare brownouts with no core dump
+(a power problem the low-battery alert covers), `not_newer` (never reported),
+muted frames, and owners with no verified address (checked first, so they don't
+use up the week). Runs in `waitUntil`, never delaying the device.
+
 **Scale** (designed for thousands of frames; per-invocation caps are 1,000
 KV ops, 1,000 D1 queries, 10,000 subrequests): a run is a fixed number of D1
 calls regardless of fleet size — one aggregate, one candidate query, one

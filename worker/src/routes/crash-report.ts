@@ -7,6 +7,7 @@ import { checkRateLimit, rateLimitedResponse, RATE_LIMITS } from "../lib/rate-li
 import { isValidMac } from "../lib/validate";
 import { KNOWN_BOARDS } from "../lib/github-release";
 import { fileCrashIssue } from "../lib/github-issues";
+import { notifyDeviceCrash } from "../lib/crash-email";
 
 const MAX_BACKTRACE_ENTRIES = 16;
 const MAX_REPORTS_PER_DEVICE = 20;
@@ -171,6 +172,22 @@ export function registerCrashReportRoute(app: Hono<{ Bindings: Env }>) {
         batteryVoltage: Number.isFinite(battery) && battery > 0 && battery < 100 ? battery.toFixed(2) : null,
         receivedAt: now,
       }).catch((err) => console.error("Filing crash report as GitHub issue failed:", err))
+    );
+
+    // Tell the owner (their verified alert addresses) about a crash, rollback or
+    // failed update, at most once per device per kind per 7 days - lib/crash-email.ts. Background, like the GitHub issue.
+    c.executionCtx.waitUntil(
+      notifyDeviceCrash(c.env, {
+        mac,
+        firmwareVersion,
+        rolledBack: !!body.rolled_back,
+        resetReason,
+        crashTask,
+        crashPc,
+        otaError,
+        otaTargetVersion,
+        receivedAt: now,
+      })
     );
 
     return c.json({ stored: true, id }, 201);
