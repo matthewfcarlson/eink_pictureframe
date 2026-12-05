@@ -63,8 +63,41 @@ void runConfigMode() {
     }
 }
 
+#ifdef GDEB0709_TEST_PATTERN
+// Bring-up aid, enabled only via PLATFORMIO_BUILD_FLAGS=-DGDEB0709_TEST_PATTERN:
+// paints a known pattern into the buffer so panel geometry can be judged
+// independently of anything the Worker sends.
+static void runTestPattern() {
+    if (!display.begin()) return;
+    display.clear(Spectra6Color::WHITE);
+    const uint8_t bars[6] = {Spectra6Color::BLACK, Spectra6Color::RED, Spectra6Color::YELLOW,
+                             Spectra6Color::GREEN, Spectra6Color::BLUE, Spectra6Color::WHITE};
+    for (int b = 0; b < 6; b++)
+        for (int y = 700 + b * 40; y < 740 + b * 40; y++)
+            for (int x = 100; x < 1100; x++) display.setPixel(x, y, bars[b]);
+    for (int i = 0; i < DISPLAY_WIDTH; i++) for (int t = 0; t < 4; t++) {
+        display.setPixel(i, t, Spectra6Color::BLACK);
+        display.setPixel(i, DISPLAY_HEIGHT - 1 - t, Spectra6Color::BLACK);
+    }
+    for (int i = 0; i < DISPLAY_HEIGHT; i++) for (int t = 0; t < 4; t++) {
+        display.setPixel(t, i, Spectra6Color::RED);
+        display.setPixel(DISPLAY_WIDTH - 1 - t, i, Spectra6Color::BLUE);
+    }
+    for (int i = 0; i < 1200; i++) display.setPixel(i, i, Spectra6Color::GREEN);  // diagonal from top-left
+    display.drawString(30, 30, "TOP LEFT", Spectra6Color::BLACK, 8);
+    display.drawString(500, 1500, "BOTTOM", Spectra6Color::BLACK, 8);
+    display.drawString(30, 400, "1200 X 1600 TEST", Spectra6Color::BLACK, 6);
+    display.refresh();
+    while (true) delay(1000);
+}
+#endif
+
 void setup() {
     Serial.begin(115200);
+#ifdef GDEB0709_TEST_PATTERN
+    delay(1500);
+    runTestPattern();
+#endif
 
     if (!DeviceApp::wasDeepSleepWakeup()) {
         delay(2000);
