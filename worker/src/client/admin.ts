@@ -454,7 +454,13 @@ async function completeLoginSharingKey(
         "Unlock once with your recovery code here, then log in with your passkey again: this browser adds its own passkey key."
       : "Your passkey didn't return a PRF result (common when signing in with a QR code from another device). " +
         "Trying again with this device's own passkey sometimes works.";
-    throw new SharingKeyLockedError(detail);
+    // What this browser actually had to work with: on a phone there is no
+    // console to read, and "it's still locked" is otherwise unanswerable.
+    const diag =
+      " [PRF result: " + (prfOutput ? "yes" : "no") +
+      "; keys stored for this passkey: " + wraps.length +
+      "; key cached in this browser: no]";
+    throw new SharingKeyLockedError(detail + diag);
   }
 
   // No server key and no local key either — a genuinely brand new identity
@@ -621,7 +627,7 @@ function renderLockedBanner() {
     '<button class="sm" onclick="unlockSharingKey()">Unlock with passkey</button>' +
     '<button class="sm subtle" onclick="openRecoveryUnlockModal()">Use recovery code</button>' +
     "</div>" +
-    "<details><summary>Details</summary><p>" + escapeHtml(detail) + "</p></details>" +
+    "<details" + (sharingKeyLockedDetail ? " open" : "") + "><summary>Details</summary><p>" + escapeHtml(detail) + "</p></details>" +
     "</div>";
 }
 
@@ -1633,15 +1639,45 @@ function bucketCardHtml(bucket: any, images: any[], collaborators: any[], rotati
       "</div>" +
     "</div>";
 
+  const expanded = expandedBuckets.has(bucket.id);
   return (
-    '<div class="card">' +
+    '<div class="card bucket-card' + (expanded ? " expanded" : "") + '">' +
       titleRow +
       '<div class="photo-grid">' + tiles + addTile + "</div>" +
-      rerenderSection +
-      ownerSection +
+      // Phones: the card shows just the first row of photos until opened,
+      // so a long list of buckets doesn't mean a long scroll (style.css
+      // hides this button, and un-hides everything, on wider screens).
+      '<button class="ghost sm bucket-toggle" onclick="toggleBucketExpanded(' + jsArg(bucket.id) + ')" data-count="' + images.length + '" aria-expanded="' + expanded + '">' +
+        bucketToggleLabel(expanded, images.length) + "</button>" +
+      '<div class="bucket-details">' + rerenderSection + ownerSection + "</div>" +
     "</div>"
   );
 }
+
+/** Buckets the user opened on a phone, kept across re-renders. */
+const expandedBuckets = new Set<string>();
+
+function bucketToggleLabel(expanded: boolean, photoCount: number): string {
+  if (expanded) return "Show less";
+  return photoCount > 0 ? "Show all " + photoCount + (photoCount === 1 ? " photo" : " photos") + " & settings" : "Open bucket";
+}
+
+function toggleBucketExpanded(bucketId: string) {
+  const card = el("bucket-" + bucketId).querySelector<HTMLElement>(".bucket-card");
+  if (!card) return;
+  const expanded = !card.classList.contains("expanded");
+  card.classList.toggle("expanded", expanded);
+  if (expanded) expandedBuckets.add(bucketId);
+  else expandedBuckets.delete(bucketId);
+  const btn = card.querySelector<HTMLButtonElement>(".bucket-toggle");
+  if (btn) {
+    const count = Number(btn.dataset.count ?? "0");
+    btn.textContent = bucketToggleLabel(expanded, count);
+    btn.setAttribute("aria-expanded", String(expanded));
+  }
+  if (!expanded) card.scrollIntoView({ block: "nearest" });
+}
+(window as any).toggleBucketExpanded = toggleBucketExpanded;
 
 // Toggles is_public on a bucket the caller owns — only ever rendered for a
 // superuser owner (see bucketCardHtml's publicToggle) but re-checked

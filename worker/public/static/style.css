@@ -693,7 +693,21 @@ footer a { color: var(--ink-faint); }
 
 .diagram { font-size: 0.8em; overflow-x: auto; }
 
+.bucket-toggle { display: none; }
+
 @media (max-width: 640px) {
+  /* Collapsed bucket card: header + the first row of photos only. Rows after
+     the first get zero height (and no gap), so however many columns fit, one
+     row shows; the toggle opens the full grid and the settings below it. */
+  .bucket-card .bucket-toggle { display: block; width: 100%; margin-top: 4px; }
+  .bucket-card:not(.expanded) .photo-grid {
+    grid-template-rows: auto;
+    grid-auto-rows: 0;
+    row-gap: 0;
+    overflow: hidden;
+  }
+  .bucket-card:not(.expanded) .bucket-details { display: none; }
+  .bucket-card.expanded .bucket-details { margin-top: 10px; }
   .page { padding: 20px 14px 60px; }
   .topbar { margin: -20px -14px 20px; padding: 12px 14px; }
   h1 { font-size: 1.35rem; }
