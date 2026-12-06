@@ -332,12 +332,21 @@ tbody tr:hover { background: var(--surface-2); }
 /* Locked-browser / recovery-code nudge banners (admin.ts's renderLockedBanner,
    renderRecoveryNudge): a headline sentence, a row of actions, and an
    optional collapsed "Details" for the technical reason. */
+/* .message is a flex row (icon + text + close); these banners hold a headline,
+   text, buttons and details as siblings, so they must stack as plain blocks -
+   as a row they squeezed into narrow columns on a phone. */
+.message.locked-banner { display: block; padding: 14px 16px; line-height: 1.45; }
 .locked-banner { font-weight: 500; }
 .locked-banner strong { font-weight: 700; }
 .locked-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .locked-banner details { margin-top: 10px; font-size: 0.92em; }
 .locked-banner details summary { cursor: pointer; font-weight: 700; }
-.locked-banner details p { margin: 6px 0 0; }
+.locked-banner details p { margin: 6px 0 0; overflow-wrap: anywhere; font-weight: 400; }
+@media (max-width: 640px) {
+  /* Thumb-sized, full-width buttons stacked under the text. */
+  .locked-actions { flex-direction: column; }
+  .locked-actions button { width: 100%; padding: 12px 14px; font-size: 1em; justify-content: center; text-align: center; }
+}
 
 /* The recovery code itself: big, monospace, selectable in one tap. */
 .recovery-code {
