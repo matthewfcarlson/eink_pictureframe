@@ -22,7 +22,7 @@ cpu_ms = 30000
 # Non-secret config. Secrets (GITHUB_TOKEN, optional) go via `wrangler secret put`.
 ENVIRONMENT = "development"
 # Source repo for OTA firmware releases — see lib/github-release.ts.
-GITHUB_REPO = "matthewfcarlson/seeed_eink_board"
+GITHUB_REPO = "matthewfcarlson/eink_pictureframe"
 # Email alerts (lib/email-alerts.ts): the From address must be on a domain
 # onboarded under Compute > Email Service > Email Sending, and PUBLIC_BASE_URL
 # is the origin the cron's emails link back to (confirm/unsubscribe/admin).
@@ -68,7 +68,7 @@ id = "239dca4bf22e40cd98e0d058b356d145"
 [env.local]
 [env.local.vars]
 ENVIRONMENT = "development"
-GITHUB_REPO = "matthewfcarlson/seeed_eink_board"
+GITHUB_REPO = "matthewfcarlson/eink_pictureframe"
 EMAIL_FROM = "alerts@example.com"
 PUBLIC_BASE_URL = "http://localhost:8787"
 

@@ -339,7 +339,7 @@ export function renderLandingPage(): string {
 
 <footer>
   Firmware, image server, and setup docs live in the
-  <a href="https://github.com/matthewfcarlson/seeed_eink_board">project repository</a>.
+  <a href="https://github.com/matthewfcarlson/eink_pictureframe">project repository</a>.
 </footer>
 
 </div>
