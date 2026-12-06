@@ -275,7 +275,11 @@ A locked browser shows a "This browser isn't unlocked yet" banner
   using the recovery code in one browser locked out the other: the next
   passkey login there "repaired" the shared slot to its own PRF output.
   Capped at 8 wraps per credential, evicting the oldest. After a recovery-code
-  unlock the UI offers one passkey prompt to enroll that browser. The legacy
+  unlock a persistent banner ("Set up your passkey on this browser"; flag in localStorage until
+  done) offers the one passkey prompt that enrolls that browser. It has to be a button the user taps, not
+  a `confirm()` plus an automatic prompt: Safari refuses WebAuthn without a fresh tap, which silently left
+  iPhones unenrolled. The locked banner's Details say what the browser had to work with (PRF result,
+  wraps on file, cached key) since a phone has no console. The legacy
   `credentials.wrapped_sharing_key/wrap_nonce` columns are unused.
   **Deploy note:** Workers Builds runs plain `wrangler deploy`, which does not
   apply D1 migrations - run `npm run db:migrate:remote` *before* pushing a
