@@ -534,7 +534,7 @@ async function repairCredentialWrap(credentialId: string, fields: SharingKeyWrap
 // it for an already-authenticated account is harmless: it just re-verifies
 // the same passkey and overwrites the cached token with an equivalent one —
 // old sessions stay active (see routes/admin/sessions.ts for revocation).
-async function performPasskeyLoginCeremony(): Promise<void> {
+async function performPasskeyLoginCeremony(opts: { awaitEnrollment?: boolean } = {}): Promise<{ enrolled: boolean }> {
   const { attemptId, options } = await publicFetch("/auth/login/options", {});
   const requestOptions = (window as any).PublicKeyCredential.parseRequestOptionsFromJSON(options);
   ensurePrfExtensionInput(requestOptions);
@@ -543,12 +543,19 @@ async function performPasskeyLoginCeremony(): Promise<void> {
   setSessionToken(loginResult.session_token);
   sharingKeyLockedDetail = null;
   const { repair, ...backfillFields } = await completeLoginSharingKey(credential, loginResult);
+  let enrolled = false;
   if (repair) {
-    // Best-effort like the backfill below: if it fails, this browser is
-    // still unlocked from its local cache and the next login retries.
-    repairCredentialWrap(credential.id, backfillFields as SharingKeyWrapFields).catch((err) =>
-      console.warn("Couldn't repair this passkey's stored sharing-key wrap:", err)
-    );
+    const enroll = repairCredentialWrap(credential.id, backfillFields as SharingKeyWrapFields);
+    if (opts.awaitEnrollment) {
+      // The explicit "set up passkey here" button: the caller reports the
+      // outcome, so let a failure through instead of swallowing it.
+      await enroll;
+      enrolled = true;
+    } else {
+      // Best-effort on an ordinary login: this browser is still unlocked
+      // from its local cache and the next login retries.
+      enroll.catch((err) => console.warn("Couldn't repair this passkey's stored sharing-key wrap:", err));
+    }
   } else if (Object.keys(backfillFields).length > 0) {
     // Separate authenticated call, not another /auth/login/verify — that
     // ceremony's challenge is single-use and was already consumed by the
@@ -559,7 +566,11 @@ async function performPasskeyLoginCeremony(): Promise<void> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ credential_id: credential.id, ...backfillFields }),
     }).catch(() => {});
+  } else if (sharingPrivateKey) {
+    // A wrap on file already opens with this browser's PRF output.
+    enrolled = true;
   }
+  return { enrolled };
 }
 
 el("passkey-login-btn").addEventListener("click", async () => {
@@ -631,6 +642,49 @@ function renderLockedBanner() {
     "</div>";
 }
 
+function passkeyEnrollKey(): string {
+  return "eink_passkey_enroll_pending:" + (currentUser?.id ?? "");
+}
+function passkeyEnrollPending(): boolean {
+  try {
+    return localStorage.getItem(passkeyEnrollKey()) === "1";
+  } catch {
+    return false;
+  }
+}
+function setPasskeyEnrollPending(pending: boolean) {
+  try {
+    if (pending) localStorage.setItem(passkeyEnrollKey(), "1");
+    else localStorage.removeItem(passkeyEnrollKey());
+  } catch {}
+}
+
+/** The "Set up passkey here" button. Runs the passkey ceremony straight from
+ *  the tap (Safari insists) and says plainly how it went. */
+async function enrollPasskeyHere() {
+  try {
+    const { enrolled } = await performPasskeyLoginCeremony({ awaitEnrollment: true });
+    if (!enrolled) throw new Error("the passkey prompt completed, but this browser's key wasn't saved");
+    setPasskeyEnrollPending(false);
+    renderRecoveryNudge();
+    showMessage("app-message", "Passkey set up for this browser. It can unlock your photos from now on.", "success");
+  } catch (err: any) {
+    showMessage(
+      "app-message",
+      "Couldn't set up the passkey on this browser: " + (err?.name ? err.name + ": " : "") + (err?.message ?? err) +
+        ". You're still unlocked here; tap the button to try again.",
+      "error"
+    );
+  }
+}
+(window as any).enrollPasskeyHere = enrollPasskeyHere;
+
+function skipPasskeyEnrollment() {
+  setPasskeyEnrollPending(false);
+  renderRecoveryNudge();
+}
+(window as any).skipPasskeyEnrollment = skipPasskeyEnrollment;
+
 function recoveryNudgeDismissKey(): string {
   return "eink_recovery_nudge_dismissed:" + (currentUser?.id ?? "");
 }
@@ -642,6 +696,18 @@ function recoveryNudgeDismissKey(): string {
 function renderRecoveryNudge() {
   renderRecoveryStatus();
   const banner = el("recovery-banner");
+  if (sharingPrivateKey && currentUser && passkeyEnrollPending() && passkeysSupported()) {
+    banner.innerHTML =
+      '<div class="message info locked-banner">' +
+      "<strong>Set up your passkey on this browser.</strong> " +
+      "You're unlocked for now, but this browser can only unlock with your passkey after it adds its own key. " +
+      "Tap the button, then approve the passkey prompt." +
+      '<div class="locked-actions">' +
+      '<button class="sm" onclick="enrollPasskeyHere()">Set up passkey here</button>' +
+      '<button class="sm ghost" onclick="skipPasskeyEnrollment()">Not now</button>' +
+      "</div></div>";
+    return;
+  }
   let dismissed = false;
   try {
     dismissed = localStorage.getItem(recoveryNudgeDismissKey()) === "1";
@@ -821,19 +887,13 @@ async function unlockWithRecoveryCode() {
     showMessage("app-message", "Unlocked with your recovery code.", "success");
     // Passkey unlock only works in a browser once it has enrolled its own
     // wrap (it needs this browser's key in hand to make one), and the recovery
-    // code is exactly the moment we have it. One passkey prompt now means the
-    // passkey unlocks here from then on.
-    if (passkeysSupported() && confirm(
-      "Unlocked. Set up your passkey on this browser too, so you can unlock with it next time instead of the recovery code?\n\n" +
-      "You'll get one passkey prompt. Your other browsers aren't affected."
-    )) {
-      try {
-        await performPasskeyLoginCeremony();
-        showMessage("app-message", "Passkey set up for this browser.", "success");
-      } catch (err: any) {
-        showMessage("app-message", "Couldn't set up the passkey here (you can still use the recovery code): " + err.message, "error");
-      }
-    }
+    // code is exactly the moment we have it. But Safari only allows the
+    // passkey prompt straight after a tap: a confirm() and several awaited
+    // fetches later it refuses, which is how this used to fail silently on
+    // iPhones. So leave a banner with a button instead (see
+    // renderRecoveryNudge) that survives reloads until it's done.
+    if (passkeysSupported()) setPasskeyEnrollPending(true);
+    renderRecoveryNudge();
   } catch (err: any) {
     btn.disabled = false;
     showMessage("recovery-modal-message", err.message, "error");
