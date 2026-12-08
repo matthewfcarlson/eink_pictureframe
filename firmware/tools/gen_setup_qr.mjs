@@ -91,8 +91,8 @@ writeFileSync(
 #include <stdint.h>
 
 namespace SetupQr {
-// Uppercase: the on-device bitmap font has no lowercase glyphs (hostnames are case-insensitive).
-inline constexpr const char* URL_TEXT = "${url.replace(/^https?:\/\//, "").toUpperCase()}";
+// Shown under the QR in setup_font.h's mono font; every character must be in gen_setup_font.py's SCREEN_TEXT.
+inline constexpr const char* URL_TEXT = "${url.replace(/^https?:\/\//, "")}";
 inline constexpr uint8_t MODULES = ${n};
 inline constexpr uint8_t BYTES_PER_ROW = ${bytesPerRow};
 // One row per entry, MSB = leftmost module, 1 = dark.

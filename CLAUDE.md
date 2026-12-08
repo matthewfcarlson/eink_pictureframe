@@ -115,13 +115,24 @@ flashed in — there's no on-device HTTP config server. Hold Button 1 (GPIO2)
 at boot, or just power on an unprovisioned device (empty SSID auto-enters
 config mode); device advertises as `EInk-Setup`. The out-of-box screen
 (`lib/common/setup_screen.h`, shared by all boards) is a welcome card with a
+rainbow "Welcome" (one band per ink, from each board's `main.cpp`), and a
 decorative QR for `eink.matthewc.dev/provision` (round dots, rounded blue
 finders, red heart in a cleared centre, corners trimmed - spending the spare
 ECC-H capacity on looks); the matrix is precomputed into
 `lib/common/setup_qr.h` by `firmware/tools/gen_setup_qr.mjs` (rerun it if the
-URL changes) so no encoder runs on-device. After changing the look, render
-the screen on the host and run `tools/verify_setup_qr.mjs` (jsQR) to prove
-it still decodes. From Chrome/Edge (desktop or
+URL changes) so no encoder runs on-device. Text uses scalable
+signed-distance-field glyphs (`lib/common/setup_font.h`, drawn by
+`setup_font_render.h`): Quicksand Bold for words, DM Mono for the URL and
+device id, both SIL OFL (licences and pinned `.ttf` files in
+`firmware/tools/fonts/`). `tools/gen_setup_font.py` (Pillow + numpy) emits
+only the glyphs listed in its `SCREEN_TEXT` - **new wording or a changed URL
+must be added there and the script rerun**, or those letters are skipped
+(the script fails if `setup_qr.h`'s URL has a character it lacks). The glyph
+data is `constexpr`, so it lands in flash (about +126 KB), not EE04's tight
+RAM. After changing the look, render
+the screen on the host (any `Display` with `setPixel`/`setPixelPortrait`
+works) for 1200x1600 portrait, 1200x1600 native and 480x800 portrait, and run
+`tools/verify_setup_qr.mjs` (jsQR) to prove it still decodes. From Chrome/Edge (desktop or
 Android — Web Bluetooth isn't in Safari/iOS), open the Worker's `/provision`
 page and connect. Exchanges WiFi SSID/password, server host/port/HTTPS flag,
 image path, refresh interval, active hours, and a fixed UTC offset (no DST

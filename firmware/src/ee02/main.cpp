@@ -40,7 +40,9 @@ void showConfigModeScreen() {
     mac.toUpperCase();
 
     SetupScreen::draw<Spectra6Display, true>(display, DISPLAY_HEIGHT, DISPLAY_WIDTH, mac,
-                                              {Spectra6Color::WHITE, Spectra6Color::BLACK, Spectra6Color::BLUE, Spectra6Color::RED});
+                                              {Spectra6Color::WHITE, Spectra6Color::BLACK, Spectra6Color::BLUE, Spectra6Color::RED,
+                                  {{Spectra6Color::RED}, {Spectra6Color::YELLOW, Spectra6Color::RED, 35}, {Spectra6Color::GREEN}, {Spectra6Color::BLUE},
+                                   {Spectra6Color::BLUE, Spectra6Color::RED, 45}}, 5});
     display.refresh();
 }
 

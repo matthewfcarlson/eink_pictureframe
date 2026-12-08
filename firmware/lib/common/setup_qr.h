@@ -5,8 +5,8 @@
 #include <stdint.h>
 
 namespace SetupQr {
-// Uppercase: the on-device bitmap font has no lowercase glyphs (hostnames are case-insensitive).
-inline constexpr const char* URL_TEXT = "EINK.MATTHEWC.DEV/PROVISION";
+// Shown under the QR in setup_font.h's mono font; every character must be in gen_setup_font.py's SCREEN_TEXT.
+inline constexpr const char* URL_TEXT = "eink.matthewc.dev/provision";
 inline constexpr uint8_t MODULES = 37;
 inline constexpr uint8_t BYTES_PER_ROW = 5;
 // One row per entry, MSB = leftmost module, 1 = dark.

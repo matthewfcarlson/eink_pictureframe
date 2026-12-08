@@ -98,7 +98,9 @@ void showConfigModeScreen() {
     mac.toUpperCase();
 
     SetupScreen::draw<SixColor73Display, true>(display, DISPLAY_HEIGHT, DISPLAY_WIDTH, mac,
-                                                {SixColor73::WHITE, SixColor73::BLACK, SixColor73::BLUE, SixColor73::RED});
+                                                {SixColor73::WHITE, SixColor73::BLACK, SixColor73::BLUE, SixColor73::RED,
+                                  {{SixColor73::RED}, {SixColor73::YELLOW, SixColor73::RED, 35}, {SixColor73::GREEN}, {SixColor73::BLUE},
+                                   {SixColor73::BLUE, SixColor73::RED, 45}}, 5});
     display.refresh();
 }
 
