@@ -103,7 +103,22 @@ export function describeAlert(a: DeviceAlert, now: number): string {
       return `🔋 ${name}'s battery is low${volts ? " (" + volts + ")" : ""}. Charge it soon.`;
     case "battery_ok":
       return `✅ ${name}'s battery is charged again${volts ? " (" + volts + ")" : ""}.`;
+    case "display_fault":
+      return `🖼️ ${name} can't update its display (${displayProblem(a)}). Check that the display cable is firmly seated and the panel is connected.`;
+    case "still_display_fault":
+      return `⏰ ${name}'s display is still not responding (${displayProblem(a)}) and has been failing for ${
+        a.displayAlertedAt != null ? durationSince(a.displayAlertedAt, now) : "a while"
+      }. Check that the display cable is firmly seated and the panel is connected.`;
+    case "display_ok":
+      return `✅ ${name}'s display is updating normally again.`;
   }
+}
+
+/** Short plain-language cause for a display_* alert. */
+function displayProblem(a: DeviceAlert): string {
+  return a.displayStatus === "timeout"
+    ? "the panel stayed busy and never finished refreshing"
+    : "the panel did not respond to the refresh";
 }
 
 export function alertsText(alerts: DeviceAlert[], now: number): string {
@@ -164,7 +179,9 @@ export async function buildWebhookRequest(
       headers["Content-Type"] = "text/plain; charset=utf-8";
       // Header values must stay ASCII — labels live only in the body.
       headers["Title"] = opts.test ? "E-Ink frame: test alert" : "E-Ink frame alert";
-      const urgent = alerts.some((a) => a.kind === "offline" || a.kind === "still_offline" || a.kind === "low_battery");
+      const urgent = alerts.some((a) => a.kind === "offline" || a.kind === "still_offline" || a.kind === "low_battery" ||
+          a.kind === "display_fault" || a.kind === "still_display_fault"
+      );
       headers["Tags"] = urgent ? "warning" : "white_check_mark";
       headers["Priority"] = urgent && !opts.test ? "high" : "default";
       body = text;
@@ -182,6 +199,7 @@ export async function buildWebhookRequest(
           device: { mac: a.mac, label: a.label },
           last_seen_at: a.lastSeenAt,
           battery_voltage: a.batteryVoltage,
+          ...(a.displayStatus != null ? { display_status: a.displayStatus } : {}),
         })),
       });
       const timestamp = String(now);

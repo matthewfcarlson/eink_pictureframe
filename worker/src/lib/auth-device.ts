@@ -48,7 +48,8 @@ export async function recordDeviceSeen(
   batteryVoltage: number | null,
   firmwareVersion: string | null,
   board: string | null,
-  sharingPublicKey: string | null
+  sharingPublicKey: string | null,
+  displayStatus: string | null = null
 ): Promise<void> {
   if (mac === DEFAULT_DEVICE_KEY) return; // matches Python: record_device_request no-ops for 'default'
   const now = Math.floor(Date.now() / 1000);
@@ -76,9 +77,23 @@ export async function recordDeviceSeen(
        last_battery_at = COALESCE(?, last_battery_at),
        running_firmware_version = COALESCE(?, running_firmware_version),
        board = COALESCE(?, board),
-       sharing_public_key = COALESCE(sharing_public_key, ?)
+       sharing_public_key = COALESCE(sharing_public_key, ?),
+       display_status = COALESCE(?, display_status)
      WHERE mac = ?`
   )
-    .bind(now, ip, batteryVoltage, batteryVoltage !== null ? now : null, firmwareVersion, board, sharingPublicKey, mac)
+    .bind(
+      now,
+      ip,
+      batteryVoltage,
+      batteryVoltage !== null ? now : null,
+      firmwareVersion,
+      board,
+      sharingPublicKey,
+      // Validated by the caller against DISPLAY_STATUSES; NULL (header absent,
+      // older firmware, nothing recorded yet) keeps the stored value - silence
+      // never counts as a display recovery.
+      displayStatus,
+      mac
+    )
     .run();
 }

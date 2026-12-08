@@ -551,6 +551,31 @@ sleeps right up to that line and can alert/recover if a wake runs long. Low
 battery: < 3.5V, recovers at >= 3.7V (hysteresis). The offline message uses
 the last voltage to guess dead battery (< 3.6V) vs WiFi/power.
 
+**Display faults** (`0033_display_status.sql`): firmware watches the e-paper
+BUSY line after the refresh command (`lib/common/refresh_status.h`; a missing
+panel never asserts BUSY, a real one holds it for ~30s) and reports
+`X-Display-Status: ok|no_busy|timeout` on `/device_config` — `no_busy` = BUSY
+never asserted / released in <1s (unplugged or cable loose), `timeout` = still
+busy past 60s. Passive: no extra commands, no retry within a wake. Firmware
+keeps a consecutive-fault counter in RTC memory and only reports a fault after
+2 in a row; a failed refresh does NOT commit `lastImageHash`, so every wake
+retries (that retry is also what produces the recovery report). A refresh's
+status goes out on the *next* wake; with nothing recorded the header is omitted.
+Config-mode screens (BLE setup) are deliberately not recorded — no network then.
+Worker: `recordDeviceSeen` stores a valid header value in `devices.display_status`
+(absent/unknown = unchanged, so silence is never recovery). Alerts
+`display_fault` / `still_display_fault` / `display_ok` follow the offline rules
+(one on the transition, weekly reminders for the first 30 days since the alert,
+then monthly, via `display_next_reminder_at`; muted skipped) but are *not*
+subject to the fleet-outage guard, since they come from an explicit report.
+They're only evaluated while the frame is checking in (not offline: the status
+is stale and the offline alert already covers it), and `display_ok` needs a
+fresh `ok` report. `/admin` shows a red "display?" badge from `health.display_fault`.
+The header is unsigned like `X-Battery-Voltage`, so a forger can at worst
+trigger a spurious email. Firmware older than this change never sends it.
+**Deploy note:** run `npm run db:migrate:remote` *before* pushing — Workers
+Builds doesn't apply migrations, and the new columns are read by the hourly check.
+
 **Battery history** (`lib/battery-history.ts`): the `/admin` Battery cell opens a
 modal charting battery % over 7/30/90/365 days plus image refreshes per day
 (`GET /admin/devices/:mac/battery-history`). KV only: one key per battery sample or

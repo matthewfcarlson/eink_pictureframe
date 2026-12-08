@@ -71,6 +71,7 @@ void Spectra6Display::loadImageData(const uint8_t* data, size_t length) {
 
 void Spectra6Display::refresh() {
     Serial.println("GDEB0709: Starting refresh...");
+    lastRefreshStatus_ = RefreshStatus::Unknown;
     uint32_t t0 = millis();
     // Re-init each refresh, like the other boards (the controller is powered
     // down / asleep between refreshes).
@@ -199,9 +200,11 @@ void Spectra6Display::refreshScreen() {
     waitUntilIdle(5000);
     delay(50);
     writeReg(true, true, 0x12, DRF_V, sizeof(DRF_V)); // refresh
-    uint32_t t0 = millis();
-    if (!waitUntilIdle(60000)) Serial.println("GDEB0709: refresh timeout");
-    else Serial.printf("GDEB0709: refresh took %lu ms\n", millis() - t0);
+    // Passive check: did BUSY ever assert? (no panel = it never does)
+    uint32_t busyMs = 0;
+    lastRefreshStatus_ = observeRefreshBusy(PIN_BUSY, 60000, &busyMs);
+    Serial.printf("GDEB0709: refresh busy %lu ms (%s)\n", busyMs,
+                  refreshStatusName(lastRefreshStatus_) ? refreshStatusName(lastRefreshStatus_) : "?");
     writeReg(true, true, 0x02, POF_V, sizeof(POF_V)); // POF
     uint32_t p0 = millis();
     bool ok = waitUntilIdle(30000);  // vendor demo waits unbounded

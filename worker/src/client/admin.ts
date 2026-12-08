@@ -1329,6 +1329,11 @@ function renderDevicesTable(devices: any[]) {
     const overdue = d.health && d.health.offline
       ? ' <span class="pill red" title="Missed its expected check-in' + (d.alerts_muted ? " (alerts muted)" : "") + '">overdue</span>'
       : "";
+    const displayFault = d.health && d.health.display_fault
+      ? ' <span class="pill red" title="The frame reports its e-paper display is not responding (' +
+        escapeHtml(String(d.display_status)) + "). Check the display cable." +
+        (d.alerts_muted ? " (alerts muted)" : "") + '">display?</span>'
+      : "";
     const firmware = d.running_firmware_version
       ? escapeHtml(d.running_firmware_version)
       : '<span class="hint">unknown</span>';
@@ -1346,7 +1351,7 @@ function renderDevicesTable(devices: any[]) {
       "<td>" + board + "</td>" +
       "<td>" + currentImage + "</td>" +
       "<td>" + firmware + "</td>" +
-      "<td>" + lastSeen + overdue + "</td>" +
+      "<td>" + lastSeen + overdue + displayFault + "</td>" +
       '<td><button class="battery-link" title="Battery &amp; refresh history" onclick="openBatteryModal(' + jsArg(d.mac) + ', ' + jsArg(d.label || "") + ')">' + battery + "</button></td>" +
       '<td><button class="ghost sm" onclick="openBucketModal(' + jsArg(d.mac) + ')">Manage</button></td>' +
       '<td><button class="ghost sm" onclick="openScheduleModal(' + jsArg(d.mac) + ')">Manage</button></td>' +

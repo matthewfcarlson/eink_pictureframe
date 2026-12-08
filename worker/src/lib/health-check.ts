@@ -2,6 +2,7 @@ import type { Env } from "../types";
 import {
   LOW_BATTERY_RECOVER_VOLTAGE,
   LOW_BATTERY_VOLTAGE,
+  DISPLAY_FAULT_STATUSES,
   OFFLINE_AFTER_SECONDS,
   isFleetOutage,
   planDeviceAlerts,
@@ -38,6 +39,9 @@ interface DeviceRow {
   offline_alerted_at: number | null;
   low_battery_alerted_at: number | null;
   next_reminder_at: number | null;
+  display_status: string | null;
+  display_alerted_at: number | null;
+  display_next_reminder_at: number | null;
 }
 
 export function toHealthInput(row: DeviceRow): DeviceHealthInput {
@@ -49,6 +53,9 @@ export function toHealthInput(row: DeviceRow): DeviceHealthInput {
     offlineAlertedAt: row.offline_alerted_at,
     lowBatteryAlertedAt: row.low_battery_alerted_at,
     nextReminderAt: row.next_reminder_at,
+    displayStatus: row.display_status,
+    displayAlertedAt: row.display_alerted_at,
+    displayNextReminderAt: row.display_next_reminder_at,
   };
 }
 
@@ -86,9 +93,11 @@ export async function selectAlertCandidates(
 ): Promise<DeviceRow[]> {
   const cutoff = now - OFFLINE_AFTER_SECONDS;
   const suppressSince = opts.suppressNewOfflineSince ?? null;
+  const faultList = DISPLAY_FAULT_STATUSES.map((s) => `'${s}'`).join(", ");
   const rows = await env.DB.prepare(
     `SELECT mac, user_id, label, last_seen_at, last_battery_voltage,
-            offline_alerted_at, low_battery_alerted_at, next_reminder_at
+            offline_alerted_at, low_battery_alerted_at, next_reminder_at,
+            display_status, display_alerted_at, display_next_reminder_at
      FROM devices
      WHERE ${ELIGIBLE} AND (
        -- went offline, not alerted yet (and not held back by the outage guard)
@@ -101,6 +110,13 @@ export async function selectAlertCandidates(
        OR (low_battery_alerted_at IS NULL AND last_battery_voltage > 0 AND last_battery_voltage < ?3)
        -- battery recovered (no usable reading also clears it, like evaluateDeviceHealth)
        OR (low_battery_alerted_at IS NOT NULL AND NOT (COALESCE(last_battery_voltage, 0) > 0 AND last_battery_voltage < ?4))
+       -- display faulty (frame is checking in, so the report is current), not alerted yet
+       OR (last_seen_at >= ?1 AND display_alerted_at IS NULL AND display_status IN (${faultList}))
+       -- display still faulty, reminder due
+       OR (last_seen_at >= ?1 AND display_alerted_at IS NOT NULL AND display_status IN (${faultList})
+           AND (display_next_reminder_at IS NULL OR display_next_reminder_at <= ?2))
+       -- display recovered: a fresh 'ok' report (absence/NULL/stale never counts)
+       OR (last_seen_at >= ?1 AND display_alerted_at IS NOT NULL AND display_status = 'ok')
      )
      ORDER BY last_seen_at DESC
      LIMIT ?6`
@@ -164,8 +180,16 @@ export async function runDeviceHealthCheck(env: Env, now = Math.floor(Date.now()
     }
     updates.push(
       env.DB.prepare(
-        "UPDATE devices SET offline_alerted_at = ?, low_battery_alerted_at = ?, next_reminder_at = ? WHERE mac = ?"
-      ).bind(plan.offlineAlertedAt, plan.lowBatteryAlertedAt, plan.nextReminderAt, row.mac)
+        `UPDATE devices SET offline_alerted_at = ?, low_battery_alerted_at = ?, next_reminder_at = ?,
+                display_alerted_at = ?, display_next_reminder_at = ? WHERE mac = ?`
+      ).bind(
+        plan.offlineAlertedAt,
+        plan.lowBatteryAlertedAt,
+        plan.nextReminderAt,
+        plan.displayAlertedAt,
+        plan.displayNextReminderAt,
+        row.mac
+      )
     );
     const list = alertsByUser.get(row.user_id) ?? [];
     list.push(...plan.alerts);

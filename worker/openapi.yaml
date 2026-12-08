@@ -1811,6 +1811,16 @@ paths:
         - name: X-Battery-Voltage
           in: header
           schema: { type: string }
+        - name: X-Display-Status
+          in: header
+          description: >
+            What the frame's last e-paper refresh looked like: `ok`, `no_busy`
+            (the panel never raised BUSY - disconnected or cable loose) or
+            `timeout` (BUSY never released). Firmware sends a fault only after
+            two in a row. Unsigned, like X-Battery-Voltage. Absent (older
+            firmware, nothing recorded yet) leaves the stored status alone;
+            absence never counts as recovery. Unknown values are ignored.
+          schema: { type: string, enum: [ok, no_busy, timeout] }
         - name: X-Firmware-Version
           in: header
           schema: { type: string }

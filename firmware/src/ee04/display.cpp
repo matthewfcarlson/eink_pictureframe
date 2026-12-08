@@ -65,6 +65,7 @@ void SixColor73Display::loadImageData(const uint8_t* data, size_t length) {
 
 void SixColor73Display::refresh() {
     Serial.println("SixColor73: Starting display refresh...");
+    lastRefreshStatus_ = RefreshStatus::Unknown;
     uint32_t startTime = millis();
 
     transferData();
@@ -231,12 +232,11 @@ void SixColor73Display::refreshScreen() {
     uint8_t data = 0x00;
     sendCommandData(0x12, &data, 1);
 
-    uint32_t refreshStart = millis();
-    if (!waitUntilIdle(BUSY_REFRESH_TIMEOUT_MS)) {
-        Serial.println("SixColor73: Refresh timeout");
-    } else {
-        Serial.printf("SixColor73: Refresh complete in %lu ms\n", millis() - refreshStart);
-    }
+    // Passive check: did BUSY ever assert? (no panel = it never does)
+    uint32_t busyMs = 0;
+    lastRefreshStatus_ = observeRefreshBusy(PIN_BUSY, BUSY_REFRESH_TIMEOUT_MS, &busyMs);
+    Serial.printf("SixColor73: Refresh busy %lu ms (%s)\n", busyMs,
+                  refreshStatusName(lastRefreshStatus_) ? refreshStatusName(lastRefreshStatus_) : "?");
 }
 
 void SixColor73Display::powerOff() {

@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <SPI.h>
 #include "config.h"
+#include "refresh_status.h"
 #include "eink_text_display.h"
 
 /**
@@ -30,7 +31,12 @@ public:
     uint8_t* getBuffer() { return buffer_; }
     size_t getBufferSize() { return BUFFER_SIZE; }
 
+    // What the last refresh() looked like on the BUSY line (see
+    // lib/common/refresh_status.h). Unknown until a refresh has run.
+    RefreshStatus lastRefreshStatus() const { return lastRefreshStatus_; }
+
 private:
+    RefreshStatus lastRefreshStatus_ = RefreshStatus::Unknown;
     uint8_t* buffer_;
     bool spiInitialized_;
 

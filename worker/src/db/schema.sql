@@ -71,6 +71,12 @@ CREATE TABLE devices (
   -- When the next "still offline" reminder is due (migrations/0027); NULL
   -- on an alerted device counts as due, cleared on recovery.
   next_reminder_at            INTEGER,
+  -- Display fault alerts (migrations/0033): last X-Display-Status the frame
+  -- reported (ok / no_busy / timeout; NULL = never), when the fault alert
+  -- fired, and when the next "still failing" reminder is due.
+  display_status              TEXT,
+  display_alerted_at          INTEGER,
+  display_next_reminder_at    INTEGER,
   -- When a crash email last went out for this device (migrations/0032); at most
   -- one per CRASH_EMAIL_MIN_INTERVAL_SECONDS per kind. See lib/crash-email.ts.
   last_crash_email_at         INTEGER,

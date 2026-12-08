@@ -93,6 +93,7 @@ void Spectra6Display::loadImageData(const uint8_t* data, size_t length) {
 
 void Spectra6Display::refresh() {
     Serial.println("Spectra6: Starting display refresh...");
+    lastRefreshStatus_ = RefreshStatus::Unknown;
     uint32_t startTime = millis();
 
     // Re-initialize display before transfer
@@ -464,12 +465,11 @@ void Spectra6Display::refreshScreen() {
     digitalWrite(PIN_CS_MASTER, HIGH);
     spiEnd();
 
-    uint32_t refreshStart = millis();
-    if (!waitUntilIdle(60000)) {
-        Serial.println("Spectra6: Refresh timeout");
-    } else {
-        Serial.printf("Spectra6: Refresh complete in %lu ms\n", millis() - refreshStart);
-    }
+    // Passive check: did BUSY ever assert? (no panel = it never does)
+    uint32_t busyMs = 0;
+    lastRefreshStatus_ = observeRefreshBusy(PIN_BUSY, 60000, &busyMs);
+    Serial.printf("Spectra6: Refresh busy %lu ms (%s)\n", busyMs,
+                  refreshStatusName(lastRefreshStatus_) ? refreshStatusName(lastRefreshStatus_) : "?");
 
     digitalWrite(PIN_CS_SLAVE, HIGH);
     delay(30);

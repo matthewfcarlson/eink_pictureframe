@@ -74,6 +74,9 @@ interface SeedDevice {
   lowAlertedAt?: number | null;
   nextReminderAt?: number | null;
   muted?: boolean;
+  displayStatus?: string | null;
+  displayAlertedAt?: number | null;
+  displayNextReminderAt?: number | null;
 }
 
 function seed(db: DatabaseSync, devices: SeedDevice[], webhookOwners: string[] = []) {
@@ -83,12 +86,14 @@ function seed(db: DatabaseSync, devices: SeedDevice[], webhookOwners: string[] =
   for (const u of users) insUser.run(u);
   const insDev = db.prepare(
     `INSERT INTO devices (mac, user_id, label, created_at, last_seen_at, last_battery_voltage, secret,
-                          offline_alerted_at, low_battery_alerted_at, next_reminder_at, alerts_muted)
-     VALUES (?, ?, ?, 0, ?, ?, 'secret', ?, ?, ?, ?)`
+                          offline_alerted_at, low_battery_alerted_at, next_reminder_at, alerts_muted,
+                          display_status, display_alerted_at, display_next_reminder_at)
+     VALUES (?, ?, ?, 0, ?, ?, 'secret', ?, ?, ?, ?, ?, ?, ?)`
   );
   for (const d of devices) {
     insDev.run(d.mac, d.user, "Frame " + d.mac, d.lastSeen, d.volts ?? 3.9, d.offlineAlertedAt ?? null,
-      d.lowAlertedAt ?? null, d.nextReminderAt ?? null, d.muted ? 1 : 0);
+      d.lowAlertedAt ?? null, d.nextReminderAt ?? null, d.muted ? 1 : 0,
+      d.displayStatus ?? null, d.displayAlertedAt ?? null, d.displayNextReminderAt ?? null);
   }
   const insHook = db.prepare(
     "INSERT INTO notification_webhooks (id, user_id, url, format, signing_secret, created_at) VALUES (?, ?, ?, 'json', 'aa', 0)"
@@ -141,6 +146,9 @@ describe("selectAlertCandidates", () => {
         lowAlertedAt: pick([null, null, NOW - DAY]),
         nextReminderAt: pick([null, NOW - H, NOW, NOW + DAY]),
         muted: rand() < 0.1,
+        displayStatus: pick([null, "ok", "no_busy", "timeout"]),
+        displayAlertedAt: pick([null, null, NOW - 3 * DAY]),
+        displayNextReminderAt: pick([null, NOW - H, NOW, NOW + DAY]),
       };
     });
   }
@@ -158,6 +166,8 @@ describe("selectAlertCandidates", () => {
             mac: d.mac, user_id: d.user, label: null, last_seen_at: d.lastSeen,
             last_battery_voltage: d.volts ?? null, offline_alerted_at: d.offlineAlertedAt ?? null,
             low_battery_alerted_at: d.lowAlertedAt ?? null, next_reminder_at: d.nextReminderAt ?? null,
+            display_status: d.displayStatus ?? null, display_alerted_at: d.displayAlertedAt ?? null,
+            display_next_reminder_at: d.displayNextReminderAt ?? null,
           });
           return planDeviceAlerts(input, NOW, { suppressNewOfflineSince: suppress }).alerts.length > 0;
         })
@@ -255,5 +265,79 @@ describe("runDeviceHealthCheck at 6,000 frames", () => {
     db.prepare("UPDATE devices SET last_seen_at = ?").run(NOW + 8 * DAY);
     await runDeviceHealthCheck(env, NOW + 8 * DAY + 60);
     expect(after()).toEqual({ offline_alerted_at: null, next_reminder_at: null });
+  });
+});
+
+describe("display fault alerts", () => {
+  const dev = (o: Partial<SeedDevice> = {}): SeedDevice => ({ mac: mac(1), user: "u1", lastSeen: NOW - 600, ...o });
+  const state = (db: DatabaseSync) =>
+    db.prepare("SELECT display_status, display_alerted_at, display_next_reminder_at FROM devices").get();
+  let lastBody: { text: string; alerts: { kind: string }[] };
+  const kinds = async () => {
+    lastBody = JSON.parse(await fetchCalls.at(-1)!.text());
+    return lastBody.alerts.map((a) => a.kind);
+  };
+
+  it("alerts once on a fault, reminds weekly, then sends one recovery on a fresh ok", async () => {
+    const { env, db } = makeEnv();
+    seed(db, [dev({ displayStatus: "no_busy" })], ["u1"]);
+
+    expect((await runDeviceHealthCheck(env, NOW)).alerts).toBe(1);
+    expect(await kinds()).toEqual(["display_fault"]);
+    expect(state(db)).toEqual({ display_status: "no_busy", display_alerted_at: NOW, display_next_reminder_at: NOW + 7 * DAY });
+
+    // Nothing more until the reminder is due, however often the check runs.
+    db.prepare("UPDATE devices SET last_seen_at = ?").run(NOW + 6 * DAY);
+    expect((await runDeviceHealthCheck(env, NOW + 6 * DAY)).alerts).toBe(0);
+
+    db.prepare("UPDATE devices SET last_seen_at = ?").run(NOW + 7 * DAY - 60);
+    expect((await runDeviceHealthCheck(env, NOW + 7 * DAY)).alerts).toBe(1);
+    expect(await kinds()).toEqual(["still_display_fault"]);
+    expect(lastBody.text).toContain("failing for 7 days");
+
+    db.prepare("UPDATE devices SET display_status = 'ok', last_seen_at = ?").run(NOW + 8 * DAY - 60);
+    expect((await runDeviceHealthCheck(env, NOW + 8 * DAY)).alerts).toBe(1);
+    expect(await kinds()).toEqual(["display_ok"]);
+    expect(state(db)).toEqual({ display_status: "ok", display_alerted_at: null, display_next_reminder_at: null });
+    db.prepare("UPDATE devices SET last_seen_at = ?").run(NOW + 9 * DAY - 60);
+    expect((await runDeviceHealthCheck(env, NOW + 9 * DAY)).candidates).toBe(0);
+  });
+
+  it("paces reminders monthly after 30 days of failing", () => {
+    const input = { mac: "m", label: null, lastSeenAt: NOW - 60, batteryVoltage: 3.9, offlineAlertedAt: null, lowBatteryAlertedAt: null };
+    const plan = planDeviceAlerts(
+      { ...input, displayStatus: "timeout", displayAlertedAt: NOW - 40 * DAY, displayNextReminderAt: NOW - 1 },
+      NOW
+    );
+    expect(plan.alerts.map((a) => a.kind)).toEqual(["still_display_fault"]);
+    expect(plan.displayNextReminderAt).toBe(NOW + 30 * DAY);
+  });
+
+  it("never treats a missing report as recovery: a stored fault status stays alerted, null does not clear", async () => {
+    const { env, db } = makeEnv();
+    // Alerted earlier; header has since been absent (status stays as last reported,
+    // or NULL if never recorded) - neither may produce display_ok.
+    seed(db, [dev({ displayStatus: null, displayAlertedAt: NOW - DAY, displayNextReminderAt: NOW + DAY })], ["u1"]);
+    expect((await runDeviceHealthCheck(env, NOW)).candidates).toBe(0);
+    expect(state(db)).toMatchObject({ display_alerted_at: NOW - DAY });
+  });
+
+  it("skips muted frames and stays silent for an 'ok' report that was never faulty", async () => {
+    const { env, db } = makeEnv();
+    seed(db, [dev({ mac: mac(1), displayStatus: "timeout", muted: true }), dev({ mac: mac(2), displayStatus: "ok" })], ["u1"]);
+    expect((await runDeviceHealthCheck(env, NOW)).candidates).toBe(0);
+    expect(fetchCalls).toEqual([]);
+  });
+
+  it("leaves display alerts to the offline alert while the frame is silent, and is not held by the fleet-outage guard", async () => {
+    const { env, db } = makeEnv();
+    seed(db, [dev({ lastSeen: NOW - 2 * DAY, displayStatus: "no_busy" })], ["u1"]);
+    await runDeviceHealthCheck(env, NOW);
+    expect(await kinds()).toEqual(["offline"]);
+    expect(state(db)).toMatchObject({ display_alerted_at: null });
+
+    const input = { mac: "m", label: null, lastSeenAt: NOW - 60, batteryVoltage: 3.9, offlineAlertedAt: null, lowBatteryAlertedAt: null, displayStatus: "no_busy" };
+    const held = planDeviceAlerts(input, NOW, { suppressNewOfflineSince: NOW - 2 * OFFLINE_AFTER_SECONDS });
+    expect(held.alerts.map((a) => a.kind)).toEqual(["display_fault"]);
   });
 });

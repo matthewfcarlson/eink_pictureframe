@@ -68,6 +68,9 @@ export function alertSubject(alerts: DeviceAlert[]): string {
     back_online: `${name} is back online`,
     low_battery: `${name}'s battery is low`,
     battery_ok: `${name}'s battery is charged`,
+    display_fault: `${name}'s display isn't responding`,
+    still_display_fault: `${name}'s display is still not responding`,
+    display_ok: `${name}'s display is working again`,
   }[a.kind];
   const more = alerts.length > 1 ? ` (+${alerts.length - 1} more)` : "";
   return headerSafe(`E-Ink frame: ${first}${more}`).slice(0, 200);

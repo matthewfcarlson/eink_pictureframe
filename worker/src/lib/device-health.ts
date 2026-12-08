@@ -24,6 +24,21 @@ export const WEEKLY_REMINDER_SECONDS = 7 * 86400;
 export const MONTHLY_REMINDER_AFTER_SECONDS = 30 * 86400;
 export const MONTHLY_REMINDER_SECONDS = 30 * 86400;
 
+/**
+ * What a frame says about its e-paper panel (X-Display-Status on
+ * /device_config; devices.display_status). Firmware watches BUSY after the
+ * refresh command: `no_busy` = it never asserted (no panel / cable loose),
+ * `timeout` = it never released. Firmware only reports a fault after two in a
+ * row, so one of these is already debounced.
+ */
+export const DISPLAY_STATUSES = ["ok", "no_busy", "timeout"] as const;
+export type DisplayStatus = (typeof DISPLAY_STATUSES)[number];
+export const DISPLAY_FAULT_STATUSES: readonly string[] = ["no_busy", "timeout"];
+
+export function parseDisplayStatus(value: string | null | undefined): DisplayStatus | null {
+  return (DISPLAY_STATUSES as readonly string[]).includes(value ?? "") ? (value as DisplayStatus) : null;
+}
+
 /** Below this, alert: roughly the last ~10% of a LiPo's usable range on this
  *  board's divider (see CLAUDE.md's battery notes: 3.0V empty, 4.2V full; the
  *  admin UI's battery pill treats 3.2V as 0%). */
@@ -43,11 +58,25 @@ export interface DeviceHealthInput {
   /** When the next "still_offline" reminder is due (only meaningful while
    *  offlineAlertedAt is set; evaluateDeviceHealth ignores it). */
   nextReminderAt?: number | null;
+  /** Last X-Display-Status the frame reported (null = never; an absent header
+   *  never overwrites it, so null/stale is not evidence of recovery). */
+  displayStatus?: string | null;
+  displayAlertedAt?: number | null;
+  /** When the next "still failing" display reminder is due (NULL on an alerted
+   *  device counts as due). */
+  displayNextReminderAt?: number | null;
 }
 
 export interface DeviceHealth {
   offline: boolean;
   lowBattery: boolean;
+  /**
+   * The frame reported a faulty panel (no_busy / timeout). Only evaluated while
+   * the frame is checking in: an offline frame's last report is stale and the
+   * offline alert already says something is wrong, so it isn't also a display
+   * fault (and can't count as a display recovery either).
+   */
+  displayFault: boolean;
   /** null when the device has never checked in (nothing to be overdue against). */
   offlineAfter: number | null;
 }
@@ -59,7 +88,9 @@ export function evaluateDeviceHealth(d: DeviceHealthInput, now: number): DeviceH
   // in the alerted state.
   const lowBattery =
     v != null && v > 0 && (d.lowBatteryAlertedAt != null ? v < LOW_BATTERY_RECOVER_VOLTAGE : v < LOW_BATTERY_VOLTAGE);
-  return { offline: offlineAfter != null && now > offlineAfter, lowBattery, offlineAfter };
+  const offline = offlineAfter != null && now > offlineAfter;
+  const displayFault = !offline && d.displayStatus != null && DISPLAY_FAULT_STATUSES.includes(d.displayStatus);
+  return { offline, lowBattery, displayFault, offlineAfter };
 }
 
 /** How long until the next "still offline" reminder, given how long the
@@ -68,7 +99,15 @@ export function reminderIntervalSeconds(lastSeenAt: number, now: number): number
   return now - lastSeenAt < MONTHLY_REMINDER_AFTER_SECONDS ? WEEKLY_REMINDER_SECONDS : MONTHLY_REMINDER_SECONDS;
 }
 
-export type AlertKind = "offline" | "still_offline" | "back_online" | "low_battery" | "battery_ok";
+export type AlertKind =
+  | "offline"
+  | "still_offline"
+  | "back_online"
+  | "low_battery"
+  | "battery_ok"
+  | "display_fault"
+  | "still_display_fault"
+  | "display_ok";
 
 export interface DeviceAlert {
   kind: AlertKind;
@@ -76,6 +115,10 @@ export interface DeviceAlert {
   label: string | null;
   lastSeenAt: number | null;
   batteryVoltage: number | null;
+  /** The reported panel status behind a display_* alert (no_busy / timeout / ok). */
+  displayStatus?: string | null;
+  /** When the display fault was first alerted (for "failing for N days"). */
+  displayAlertedAt?: number | null;
 }
 
 export interface DeviceAlertPlan {
@@ -84,6 +127,8 @@ export interface DeviceAlertPlan {
   offlineAlertedAt: number | null;
   lowBatteryAlertedAt: number | null;
   nextReminderAt: number | null;
+  displayAlertedAt: number | null;
+  displayNextReminderAt: number | null;
 }
 
 export interface PlanOptions {
@@ -115,6 +160,8 @@ export function planDeviceAlerts(d: DeviceHealthInput, now: number, opts: PlanOp
   let offlineAlertedAt = d.offlineAlertedAt;
   let lowBatteryAlertedAt = d.lowBatteryAlertedAt;
   let nextReminderAt = d.nextReminderAt ?? null;
+  let displayAlertedAt = d.displayAlertedAt ?? null;
+  let displayNextReminderAt = d.displayNextReminderAt ?? null;
 
   if (health.offline) {
     const suppressed =
@@ -139,7 +186,26 @@ export function planDeviceAlerts(d: DeviceHealthInput, now: number, opts: PlanOp
     lowBatteryAlertedAt = null;
   }
 
-  return { alerts, offlineAlertedAt, lowBatteryAlertedAt, nextReminderAt };
+  // Display faults: same one-alert/recovery/reminder shape as offline, but
+  // driven by an explicit report, so the fleet-outage guard doesn't apply.
+  // Recovery needs a *fresh* "ok" report while the frame is checking in -
+  // never mere absence of a fault, a missing header, or a stale status.
+  const displayInput = { ...base, displayStatus: d.displayStatus ?? null };
+  if (health.displayFault) {
+    const reminderDue = displayAlertedAt != null && (displayNextReminderAt == null || displayNextReminderAt <= now);
+    if (displayAlertedAt == null || reminderDue) {
+      const kind = displayAlertedAt == null ? "display_fault" : "still_display_fault";
+      alerts.push({ kind, ...displayInput, displayAlertedAt });
+      displayAlertedAt ??= now;
+      displayNextReminderAt = now + reminderIntervalSeconds(displayAlertedAt, now);
+    }
+  } else if (displayAlertedAt != null && !health.offline && d.displayStatus === "ok") {
+    alerts.push({ kind: "display_ok", ...displayInput });
+    displayAlertedAt = null;
+    displayNextReminderAt = null;
+  }
+
+  return { alerts, offlineAlertedAt, lowBatteryAlertedAt, nextReminderAt, displayAlertedAt, displayNextReminderAt };
 }
 
 /** A spike only counts as an outage at this size — a household's 3 frames

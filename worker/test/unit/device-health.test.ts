@@ -143,6 +143,8 @@ describe("planDeviceAlerts", () => {
       offlineAlertedAt: null,
       lowBatteryAlertedAt: null,
       nextReminderAt: null,
+      displayAlertedAt: null,
+      displayNextReminderAt: null,
     });
   });
 });

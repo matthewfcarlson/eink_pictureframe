@@ -23,6 +23,7 @@
 // Display type.
 
 #include <Arduino.h>
+#include "refresh_status.h"
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
@@ -96,6 +97,11 @@ struct RtcState {
     uint8_t lastApBssid[6];
     uint8_t lastApChannel;
     bool haveLastAp;
+    // Display health (see refresh_status.h and recordRefreshStatus()). Appended
+    // at the end so older field offsets are unchanged; both are sanitised on use
+    // since RTC memory isn't guaranteed to be zero after an OTA/software reset.
+    uint8_t displayFaultStreak;     // consecutive non-ok refreshes
+    uint8_t displayReportedStatus;  // RefreshStatus to send as X-Display-Status; 0 = nothing recorded
 };
 
 // Regular (non-RTC) per-boot state - re-derived fresh every wake.
@@ -115,6 +121,9 @@ struct RunState {
     String firmwareTargetSha256;
     String firmwareTargetSignature;  // base64 r||s, over (board, version, sha256) - see verifyFirmwareSignature()
     float batteryVoltage = -1.0;
+    // X-Display-Status to send on /device_config (nullptr = nothing recorded:
+    // send no header rather than defaulting to "ok").
+    const char* displayStatusToReport = nullptr;
     // Unwrapped fresh every wake by unwrapBucketKeys() (called from
     // syncRemoteConfigAndTime()) — never persisted, same as everything else
     // here; re-deriving via ECDH+HKDF each wake is cheap and means a dropped
@@ -537,6 +546,35 @@ inline bool verifyImageResponse(const String& secretHex, const String& deviceId,
     return hexEqualsConstantTime(computeDeviceSignature(secretHex, message), signatureHex);
 }
 
+/** Consecutive faulty refreshes before a fault is reported (debounce). */
+#define DISPLAY_FAULT_REPORT_AFTER 2
+
+/**
+ * Folds one refresh's status into the RTC-persisted display health: one ok
+ * clears the streak and reports "ok"; a fault only becomes the reported status
+ * once DISPLAY_FAULT_REPORT_AFTER happen in a row (until then the previous
+ * report stands). Unknown (driver recorded nothing) changes nothing. The
+ * result goes out on the *next* wake's /device_config.
+ */
+inline void recordRefreshStatus(RtcState& rtc, RefreshStatus status) {
+    if (status == RefreshStatus::Ok) {
+        rtc.displayFaultStreak = 0;
+        rtc.displayReportedStatus = static_cast<uint8_t>(RefreshStatus::Ok);
+    } else if (status == RefreshStatus::NoBusy || status == RefreshStatus::Timeout) {
+        if (rtc.displayFaultStreak >= 200) rtc.displayFaultStreak = 0;  // garbage RTC guard
+        if (rtc.displayFaultStreak < 255) rtc.displayFaultStreak++;
+        if (rtc.displayFaultStreak >= DISPLAY_FAULT_REPORT_AFTER) {
+            rtc.displayReportedStatus = static_cast<uint8_t>(status);
+        }
+    }
+}
+
+/** The X-Display-Status value to send, or nullptr when nothing is recorded. */
+inline const char* displayStatusToReport(const RtcState& rtc) {
+    if (rtc.displayReportedStatus > static_cast<uint8_t>(RefreshStatus::Timeout)) return nullptr;  // garbage RTC guard
+    return refreshStatusName(static_cast<RefreshStatus>(rtc.displayReportedStatus));
+}
+
 /**
  * Adds identity/auth headers common to every request. `path` must match the
  * route being called (e.g. "/hash", "/image_packed") — it's folded into the
@@ -551,12 +589,19 @@ inline bool verifyImageResponse(const String& secretHex, const String& deviceId,
  * X-Device-Nonce is an NVS-persisted counter, NOT a timestamp — see
  * ConfigManager::nextNonce().
  */
-inline void addCommonHeaders(HTTPClient& http, const String& path, ConfigManager& configManager, float batteryVoltage) {
+inline void addCommonHeaders(HTTPClient& http, const String& path, ConfigManager& configManager, float batteryVoltage,
+                             const char* displayStatus = nullptr) {
     String macAddress = getMACAddressClean();
     http.addHeader("X-Device-MAC", macAddress);
 
     if (batteryVoltage > 0) {
         http.addHeader("X-Battery-Voltage", String(batteryVoltage, 2));
+    }
+
+    // Unsigned, like the battery voltage; the Worker validates it. Only sent when
+    // a refresh has actually been observed.
+    if (displayStatus != nullptr) {
+        http.addHeader("X-Display-Status", displayStatus);
     }
 
     http.addHeader("X-Firmware-Version", FIRMWARE_VERSION);
@@ -954,7 +999,7 @@ inline bool syncRemoteConfigAndTime(ConfigManager& configManager, RunState& run)
     WiFiClientSecure secureClient;
     beginRequest(http, secureClient, configManager, configUrl);
     http.setTimeout(HTTP_TIMEOUT_MS);
-    addCommonHeaders(http, DEVICE_CONFIG_ENDPOINT, configManager, run.batteryVoltage);
+    addCommonHeaders(http, DEVICE_CONFIG_ENDPOINT, configManager, run.batteryVoltage, run.displayStatusToReport);
     // Only headers named here are readable back (see fetchAndDisplayImage()).
     const char* configHeaderKeys[] = {"X-Response-Signature"};
     http.collectHeaders(configHeaderKeys, 1);
@@ -1708,6 +1753,20 @@ ImageFetchResult fetchAndDisplayImage(DisplayT& display, ConfigManager& configMa
 
     display.refresh();
 
+    // A refresh that never saw BUSY (no panel) or never got it released must not
+    // count as "displayed": clearing the committed hash makes every wake refetch
+    // and retry (one attempt per wake, never within a wake), which is also what
+    // lets a reconnected panel report recovery. Otherwise the next /image_packed
+    // would match the hash and 304 forever.
+    RefreshStatus refreshStatus = display.lastRefreshStatus();
+    recordRefreshStatus(rtc, refreshStatus);
+    if (refreshStatus == RefreshStatus::NoBusy || refreshStatus == RefreshStatus::Timeout) {
+        Serial.printf("Display refresh looks faulty (%s) - not committing image hash, will retry next wake\n",
+                      refreshStatusName(refreshStatus));
+        rtc.lastImageHash[0] = '\0';
+        return ImageFetchResult::UPDATED;
+    }
+
     if (responseImageHash.length() == 16) {
         strncpy(rtc.lastImageHash, responseImageHash.c_str(), 16);
         rtc.lastImageHash[16] = '\0';
@@ -1761,6 +1820,7 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
 
     // Read battery voltage before WiFi (ADC can be noisy during WiFi)
     run.batteryVoltage = readBatteryVoltage();
+    run.displayStatusToReport = displayStatusToReport(rtc);
 
     if (!connectWiFi(configManager, rtc)) {
         Serial.println("WiFi connection failed!");

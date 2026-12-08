@@ -14,7 +14,7 @@ import { evaluateDeviceHealth, type DeviceHealth } from "../../lib/device-health
 
 /** snake_case like the rest of this API's JSON. */
 function toHealthJson(h: DeviceHealth) {
-  return { offline: h.offline, low_battery: h.lowBattery, offline_after: h.offlineAfter };
+  return { offline: h.offline, low_battery: h.lowBattery, display_fault: h.displayFault, offline_after: h.offlineAfter };
 }
 
 type DeviceHealthColumns = {
@@ -22,6 +22,8 @@ type DeviceHealthColumns = {
   alerts_muted: number;
   offline_alerted_at: number | null;
   low_battery_alerted_at: number | null;
+  display_status: string | null;
+  display_alerted_at: number | null;
 };
 
 // The device's self-generated HMAC key (hex), scanned off its own display via the
@@ -172,7 +174,8 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
     const rows = await c.env.DB.prepare(
       `SELECT mac, label, created_at, last_seen_at, last_seen_ip, last_battery_voltage, last_battery_at,
               running_firmware_version, board, sharing_public_key,
-              alerts_muted, offline_alerted_at, low_battery_alerted_at
+              alerts_muted, offline_alerted_at, low_battery_alerted_at,
+              display_status, display_alerted_at
        FROM devices WHERE user_id = ?`
     )
       .bind(c.var.user.id)
@@ -216,7 +219,7 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
 
     const now = Math.floor(Date.now() / 1000);
     const devices = await Promise.all(
-      rows.results.map(async ({ offline_alerted_at, low_battery_alerted_at, alerts_muted, ...row }) => ({
+      rows.results.map(async ({ offline_alerted_at, low_battery_alerted_at, display_alerted_at, alerts_muted, ...row }) => ({
         ...row,
         alerts_muted: !!alerts_muted,
         // Same evaluation the hourly alert check runs (lib/health-check.ts), so the
@@ -229,6 +232,8 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
             batteryVoltage: (row.last_battery_voltage as number | null) ?? null,
             offlineAlertedAt: offline_alerted_at,
             lowBatteryAlertedAt: low_battery_alerted_at,
+            displayStatus: row.display_status,
+            displayAlertedAt: display_alerted_at,
           },
           now
         )),

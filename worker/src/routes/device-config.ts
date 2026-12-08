@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import { DEFAULT_DEVICE_KEY, type Env } from "../types";
 import { normalizeMac } from "../lib/mac";
+import { parseDisplayStatus } from "../lib/device-health";
 import { recordDeviceSeen, resolveDeviceKey } from "../lib/auth-device";
 import { verifyDeviceSignature } from "../lib/device-signature";
 import { RESPONSE_SIGNATURE_HEADER, signConfigResponse } from "../lib/response-signature";
@@ -56,6 +57,10 @@ export function registerDeviceConfigRoute(app: Hono<{ Bindings: Env }>) {
     const reportedSharingPublicKeyRaw = c.req.header("X-Device-Sharing-Public-Key") ?? null;
     const reportedSharingPublicKey =
       reportedSharingPublicKeyRaw && isValidP256PublicKeyB64(reportedSharingPublicKeyRaw) ? reportedSharingPublicKeyRaw : null;
+    // ok | no_busy | timeout - what the frame's last e-paper refresh looked like
+    // (device_app.h). Unsigned like X-Battery-Voltage: a forger can only cause a
+    // spurious alert email. Anything else (or absent) is ignored, not stored.
+    const reportedDisplayStatus = parseDisplayStatus(c.req.header("X-Display-Status"));
     const ip = c.req.header("CF-Connecting-IP") ?? null;
 
     let deviceKey: string = DEFAULT_DEVICE_KEY;
@@ -100,7 +105,8 @@ export function registerDeviceConfigRoute(app: Hono<{ Bindings: Env }>) {
           Number.isNaN(battery) ? null : battery,
           reportedFirmwareVersion,
           reportedBoard,
-          reportedSharingPublicKey
+          reportedSharingPublicKey,
+          reportedDisplayStatus
         )
       );
     }
