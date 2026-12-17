@@ -39,6 +39,9 @@ export interface SimRunOptions {
    *  a test - without it the process runs forever, simulating repeated
    *  deep-sleep wake cycles until a window is closed. */
   exportPath: string;
+  /** Extra environment for the simulator process, e.g. SIM_ADC_RAW to fake a
+   *  battery reading (stubs/Arduino.h's analogRead()). */
+  env?: Record<string, string>;
 }
 
 export interface SimRunResult {
@@ -71,7 +74,12 @@ export function runSimulatorOnce(opts: SimRunOptions): SimRunResult {
     args.push("--active-start", "0", "--active-end", "23");
   }
 
-  const result = spawnSync(binary, args, { cwd: SIMULATOR_DIR, encoding: "utf8", timeout: 30_000 });
+  const result = spawnSync(binary, args, {
+    cwd: SIMULATOR_DIR,
+    encoding: "utf8",
+    timeout: 30_000,
+    env: opts.env ? { ...process.env, ...opts.env } : process.env,
+  });
   if (result.status !== 0) {
     throw new Error(
       `${binary} ${args.join(" ")} exited ${result.status}:\n--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}`

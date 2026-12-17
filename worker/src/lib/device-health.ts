@@ -39,6 +39,38 @@ export function parseDisplayStatus(value: string | null | undefined): DisplaySta
   return (DISPLAY_STATUSES as readonly string[]).includes(value ?? "") ? (value as DisplayStatus) : null;
 }
 
+/**
+ * What the frame says about its battery (X-Battery-State on /device_config;
+ * devices.battery_state). `critical` is sent once, on the wake where the frame
+ * makes its final refresh (with a battery icon) and stops checking in until it
+ * is charged (firmware battery_guard.h, at <= 3.25V resting or after a
+ * brownout); `ok` on every other wake.
+ */
+export const BATTERY_STATES = ["ok", "critical"] as const;
+export type BatteryState = (typeof BATTERY_STATES)[number];
+
+export function parseBatteryState(value: string | null | undefined): BatteryState | null {
+  return (BATTERY_STATES as readonly string[]).includes(value ?? "") ? (value as BatteryState) : null;
+}
+
+/**
+ * Below this the "battery empty, waiting to be charged" treatment ends and the
+ * frame is reported like any other: low battery, then offline once it's been
+ * silent for a day. Same value as the firmware's BATTERY_NO_REFRESH_VOLTAGE
+ * (battery_guard.h): under it the frame won't refresh at all, and a holding
+ * frame checks in once when it drifts below it, so the Worker sees the drop.
+ */
+export const CRITICAL_HOLD_FLOOR_VOLTAGE = 3.1;
+
+/**
+ * ...and only for this long after the frame last checked in. A holding frame
+ * can't always tell us it has died (its one floor report can fail on a sub-3.1V
+ * cell), and X-Battery-State is unsigned, so a forged `critical` mustn't hide a
+ * dead or stolen frame indefinitely: after two weeks of silence it's reported
+ * offline like any other ("probably run out of charge", from its last voltage).
+ */
+export const CRITICAL_HOLD_MAX_SECONDS = 14 * 86400;
+
 /** Below this, alert: roughly the last ~10% of a LiPo's usable range on this
  *  board's divider (see CLAUDE.md's battery notes: 3.0V empty, 4.2V full; the
  *  admin UI's battery pill treats 3.2V as 0%). */
@@ -65,6 +97,9 @@ export interface DeviceHealthInput {
   /** When the next "still failing" display reminder is due (NULL on an alerted
    *  device counts as due). */
   displayNextReminderAt?: number | null;
+  /** Last X-Battery-State the frame reported (null = never). */
+  batteryState?: string | null;
+  batteryCriticalAlertedAt?: number | null;
 }
 
 export interface DeviceHealth {
@@ -77,6 +112,14 @@ export interface DeviceHealth {
    * fault (and can't count as a display recovery either).
    */
   displayFault: boolean;
+  /**
+   * The frame said its battery is critical and it has gone quiet on purpose
+   * (it wakes only to check the battery), with a last reading still at or
+   * above CRITICAL_HOLD_FLOOR_VOLTAGE. Holds until it reports `ok` (or a
+   * reading below the floor), so the silence that follows isn't also
+   * reported as "offline".
+   */
+  batteryCritical: boolean;
   /** null when the device has never checked in (nothing to be overdue against). */
   offlineAfter: number | null;
 }
@@ -90,7 +133,13 @@ export function evaluateDeviceHealth(d: DeviceHealthInput, now: number): DeviceH
     v != null && v > 0 && (d.lowBatteryAlertedAt != null ? v < LOW_BATTERY_RECOVER_VOLTAGE : v < LOW_BATTERY_VOLTAGE);
   const offline = offlineAfter != null && now > offlineAfter;
   const displayFault = !offline && d.displayStatus != null && DISPLAY_FAULT_STATUSES.includes(d.displayStatus);
-  return { offline, lowBattery, displayFault, offlineAfter };
+  const batteryCritical =
+    d.batteryState === "critical" &&
+    v != null &&
+    v >= CRITICAL_HOLD_FLOOR_VOLTAGE &&
+    d.lastSeenAt != null &&
+    now - d.lastSeenAt <= CRITICAL_HOLD_MAX_SECONDS;
+  return { offline, lowBattery, displayFault, batteryCritical, offlineAfter };
 }
 
 /** How long until the next "still offline" reminder, given how long the
@@ -105,6 +154,7 @@ export type AlertKind =
   | "back_online"
   | "low_battery"
   | "battery_ok"
+  | "battery_critical"
   | "display_fault"
   | "still_display_fault"
   | "display_ok";
@@ -129,6 +179,7 @@ export interface DeviceAlertPlan {
   nextReminderAt: number | null;
   displayAlertedAt: number | null;
   displayNextReminderAt: number | null;
+  batteryCriticalAlertedAt: number | null;
 }
 
 export interface PlanOptions {
@@ -162,8 +213,13 @@ export function planDeviceAlerts(d: DeviceHealthInput, now: number, opts: PlanOp
   let nextReminderAt = d.nextReminderAt ?? null;
   let displayAlertedAt = d.displayAlertedAt ?? null;
   let displayNextReminderAt = d.displayNextReminderAt ?? null;
+  let batteryCriticalAlertedAt = d.batteryCriticalAlertedAt ?? null;
 
-  if (health.offline) {
+  // A frame that reported a critical battery has gone quiet deliberately and
+  // its owner was told why, so its silence isn't news: no offline alert or
+  // reminder until it reports `ok` again. (Already-alerted offline state is
+  // left as it is, so back_online still pairs with an offline alert.)
+  if (health.offline && !health.batteryCritical) {
     const suppressed =
       offlineAlertedAt == null && opts.suppressNewOfflineSince != null && d.lastSeenAt! >= opts.suppressNewOfflineSince;
     const reminderDue = offlineAlertedAt != null && (nextReminderAt == null || nextReminderAt <= now);
@@ -172,16 +228,32 @@ export function planDeviceAlerts(d: DeviceHealthInput, now: number, opts: PlanOp
       offlineAlertedAt ??= now;
       nextReminderAt = now + reminderIntervalSeconds(d.lastSeenAt!, now);
     }
-  } else if (offlineAlertedAt != null) {
+  } else if (!health.offline && offlineAlertedAt != null) {
     alerts.push({ kind: "back_online", ...base });
     offlineAlertedAt = null;
     nextReminderAt = null;
   }
 
-  if (health.lowBattery && lowBatteryAlertedAt == null) {
+  if (health.batteryCritical && batteryCriticalAlertedAt == null) {
+    // Also counts as the low-battery alert (sent instead of it if both are due
+    // at once), so charging it produces one "battery_ok".
+    alerts.push({ kind: "battery_critical", ...base });
+    batteryCriticalAlertedAt = now;
+    lowBatteryAlertedAt ??= now;
+  }
+  // No recovery message of its own: the frame resumes at the same 3.7V that
+  // ends low_battery, so battery_ok carries the good news, and the `ok` report
+  // itself clears battery_critical_alerted_at (auth-device.ts's
+  // recordDeviceSeen), ready for the next episode. Any check-in that doesn't
+  // say `critical` (including older firmware, e.g. after a rollback) ends it.
+
+  // A critical report counts as low whatever the voltage says (a brownout can
+  // report critical at a resting 3.6V), so it never pairs with battery_ok.
+  const lowNow = health.lowBattery || health.batteryCritical;
+  if (lowNow && lowBatteryAlertedAt == null) {
     alerts.push({ kind: "low_battery", ...base });
     lowBatteryAlertedAt = now;
-  } else if (!health.lowBattery && lowBatteryAlertedAt != null) {
+  } else if (!lowNow && lowBatteryAlertedAt != null) {
     alerts.push({ kind: "battery_ok", ...base });
     lowBatteryAlertedAt = null;
   }
@@ -205,7 +277,15 @@ export function planDeviceAlerts(d: DeviceHealthInput, now: number, opts: PlanOp
     displayNextReminderAt = null;
   }
 
-  return { alerts, offlineAlertedAt, lowBatteryAlertedAt, nextReminderAt, displayAlertedAt, displayNextReminderAt };
+  return {
+    alerts,
+    offlineAlertedAt,
+    lowBatteryAlertedAt,
+    nextReminderAt,
+    displayAlertedAt,
+    displayNextReminderAt,
+    batteryCriticalAlertedAt,
+  };
 }
 
 /** A spike only counts as an outage at this size — a household's 3 frames

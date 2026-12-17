@@ -3,6 +3,7 @@ import {
   BATTERY_HISTORY_TTL_SECONDS,
   getBatteryHistory,
   isoDay,
+  parseWakeTelemetry,
   recordBatterySample,
   recordRefresh,
 } from "../../src/lib/battery-history";
@@ -84,5 +85,30 @@ describe("battery history", () => {
     expect(calls()).toBe(1); // 7 newest entries fit in the first page; the 8th key proves the range is over
     const all = await getBatteryHistory(env, MAC, 100, T0);
     expect(all.reduce((n, d) => n + d.samples.length, 0)).toBe(100);
+  });
+});
+
+describe("wake telemetry", () => {
+  it("parses only sane X-Last-Wake-Ms / X-Last-Refresh-Ms pairs", () => {
+    expect(parseWakeTelemetry("18234", "31000")).toBeNull(); // refresh longer than the wake
+    expect(parseWakeTelemetry("48234", "31000")).toEqual({ wakeMs: 48234, refreshMs: 31000 });
+    expect(parseWakeTelemetry("9000", "0")).toEqual({ wakeMs: 9000, refreshMs: 0 });
+    expect(parseWakeTelemetry("0", "0")).toBeNull();
+    expect(parseWakeTelemetry("9000", undefined)).toBeNull();
+    expect(parseWakeTelemetry("-5", "0")).toBeNull();
+    expect(parseWakeTelemetry("1e5", "0")).toBeNull();
+    expect(parseWakeTelemetry(String(31 * 60 * 1000), "0")).toBeNull();
+  });
+
+  it("rides along on the battery sample and comes back in the history", async () => {
+    const { env } = makeEnv();
+    const now = Date.parse("2026-12-17T12:00:00Z") / 1000;
+    await recordBatterySample(env, "aabbccddeeff", 3.91, now - 3600, { wakeMs: 41000, refreshMs: 30500 });
+    await recordBatterySample(env, "aabbccddeeff", 3.9, now);
+    const days = await getBatteryHistory(env, "aabbccddeeff", 1, now);
+    expect(days[0]!.samples).toEqual([
+      { t: now - 3600, v: 3.91, w: 41000, r: 30500 },
+      { t: now, v: 3.9 },
+    ]);
   });
 });

@@ -47,6 +47,8 @@ void showConfigModeScreen() {
 }
 
 void runConfigMode() {
+    // Manual escape from a low-battery hold (see DeviceApp::clearBatteryHold).
+    DeviceApp::clearBatteryHold(configManager);
     Serial.println("\n========================================");
     Serial.println("CONFIGURATION MODE (Bluetooth)");
     Serial.println("========================================\n");
@@ -67,6 +69,9 @@ void runConfigMode() {
 
 void setup() {
     Serial.begin(115200);
+    // Before anything touches the display power / battery divider pins: they
+    // were latched LOW for deep sleep and ignore writes until released.
+    DeviceApp::releaseSleepHolds();
 
     if (!DeviceApp::wasDeepSleepWakeup()) {
         delay(2000);

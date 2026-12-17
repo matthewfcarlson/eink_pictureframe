@@ -228,6 +228,13 @@ void OtaHealth::confirmHealthy() {
     clearPendingOta();
 }
 
+void OtaHealth::uncountBoot() {
+    if (pendingVersion_.length() == 0 || pendingVersion_ != String(FIRMWARE_VERSION)) return;
+    if (bootAttempts_ == 0) return;
+    bootAttempts_--;
+    savePendingOta();
+}
+
 bool OtaHealth::hasPendingReport() const {
     return hasPendingReport_;
 }

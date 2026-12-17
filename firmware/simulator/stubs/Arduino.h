@@ -77,7 +77,13 @@ inline void digitalWrite(int, int)       {}
 // see each board's display.cpp comment on waitUntilIdle()). Always HIGH here
 // makes every wait resolve in zero iterations.
 inline int  digitalRead(int)             { return HIGH; }
-inline int  analogRead(int)              { return 2048; }
+// Battery ADC. Mid-scale by default (2048 -> ~3.58V with BATTERY_SCALE 7.16);
+// SIM_ADC_RAW=<0..4095> overrides it so tests can drive the low-battery path
+// (battery_guard.h) - e.g. 1830 reads ~3.20V, 2290 ~4.00V.
+inline int  analogRead(int) {
+    const char* raw = getenv("SIM_ADC_RAW");
+    return raw ? atoi(raw) : 2048;
+}
 inline void analogReadResolution(int)    {}
 inline void analogSetPinAttenuation(int, adc_attenuation_t) {}
 inline void setCpuFrequencyMhz(int)      {}

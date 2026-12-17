@@ -49,7 +49,8 @@ export async function recordDeviceSeen(
   firmwareVersion: string | null,
   board: string | null,
   sharingPublicKey: string | null,
-  displayStatus: string | null = null
+  displayStatus: string | null = null,
+  batteryState: string | null = null
 ): Promise<void> {
   if (mac === DEFAULT_DEVICE_KEY) return; // matches Python: record_device_request no-ops for 'default'
   const now = Math.floor(Date.now() / 1000);
@@ -71,15 +72,17 @@ export async function recordDeviceSeen(
   // claim itself (BLE INFO / QR), which neither does yet.
   await env.DB.prepare(
     `UPDATE devices SET
-       last_seen_at = ?,
-       last_seen_ip = ?,
-       last_battery_voltage = COALESCE(?, last_battery_voltage),
-       last_battery_at = COALESCE(?, last_battery_at),
-       running_firmware_version = COALESCE(?, running_firmware_version),
-       board = COALESCE(?, board),
-       sharing_public_key = COALESCE(sharing_public_key, ?),
-       display_status = COALESCE(?, display_status)
-     WHERE mac = ?`
+       last_seen_at = ?1,
+       last_seen_ip = ?2,
+       last_battery_voltage = COALESCE(?3, last_battery_voltage),
+       last_battery_at = COALESCE(?4, last_battery_at),
+       running_firmware_version = COALESCE(?5, running_firmware_version),
+       board = COALESCE(?6, board),
+       sharing_public_key = COALESCE(sharing_public_key, ?7),
+       display_status = COALESCE(?8, display_status),
+       battery_state = ?9,
+       battery_critical_alerted_at = CASE WHEN ?9 IS 'critical' THEN battery_critical_alerted_at ELSE NULL END
+     WHERE mac = ?10`
   )
     .bind(
       now,
@@ -93,6 +96,13 @@ export async function recordDeviceSeen(
       // older firmware, nothing recorded yet) keeps the stored value - silence
       // never counts as a display recovery.
       displayStatus,
+      // Validated against BATTERY_STATES. Unlike display_status, every check-in
+      // overwrites it: `critical` must not outlive the episode (it suppresses
+      // offline alerts), so any check-in that doesn't say `critical` - `ok`,
+      // or no header at all from older firmware - ends it, and the next
+      // episode alerts again. A frame holding for a critical battery doesn't
+      // check in, so the state survives exactly as long as the silence.
+      batteryState,
       mac
     )
     .run();

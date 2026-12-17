@@ -311,6 +311,76 @@ describe("simulator e2e: one bucket serves both EE02 and EE04 devices", () => {
     });
     await assertDisplaysUploadedImage("ee02", "boot6-quiet-resume", ee02Image.packedHash, { activeWindow: null });
 
+    // 7b. Critical battery (firmware battery_guard.h). SIM_ADC_RAW fakes the
+    //     ADC: 1830 reads ~3.20V (<= 3.25V critical), 2290 ~4.00V. NVS (the
+    //     hold latch) persists between these processes; RTC memory doesn't.
+    const LOW_ADC = { SIM_ADC_RAW: "1830" };
+    const finalBoot = runSimulatorOnce({
+      board: "ee02",
+      server: wrangler.baseUrl,
+      exportPath: path.join(workDir, "ee02-boot7-battery-final.jpg"),
+      env: LOW_ADC,
+    });
+    expect(finalBoot.stdout).toContain("final refresh");
+    expect(finalBoot.stdout).toContain("drawing the battery icon");
+    expect(finalBoot.stdout).toContain(`X-Image-Hash=${ee02Image.packedHash}`);
+    expect(finalBoot.exportedJpegPaths).toHaveLength(1);
+    const withIcon = await decodeJpeg(finalBoot.exportedJpegPaths[0]!);
+    const px = (x: number, y: number) => {
+      const i = (y * withIcon.width + x) * 4;
+      return { r: withIcon.data[i]!, g: withIcon.data[i + 1]!, b: withIcon.data[i + 2]! };
+    };
+    // battery_icon.h on EE02's 1200-wide upright canvas: white plate from
+    // (1022,30), red charge sliver around (1058,73); the image itself is
+    // black up there (top half black, bottom half red).
+    expect(px(1028, 36).r, "icon plate is white-ish").toBeGreaterThan(150);
+    expect(px(1058, 73).r, "charge sliver is red").toBeGreaterThan(150);
+    expect(px(1058, 73).g, "charge sliver is red").toBeLessThan(90);
+    expect(px(600, 36).r, "rest of the top stays the image's black").toBeLessThan(60);
+    const criticalDevice = (await admin.getDevices()).find((d) => d.mac === ee02Claim.mac)!;
+    expect(criticalDevice.health.battery_critical, "/admin flags the critical battery").toBe(true);
+
+    //     Still low: hold - no WiFi, no request, no refresh.
+    const holdBoot = runSimulatorOnce({
+      board: "ee02",
+      server: wrangler.baseUrl,
+      exportPath: path.join(workDir, "ee02-boot8-battery-hold.jpg"),
+      env: LOW_ADC,
+    });
+    expect(holdBoot.stdout).toContain("- hold");
+    expect(holdBoot.stdout).not.toContain("Fetching device config");
+    expect(holdBoot.exportedJpegPaths, "a holding frame must not refresh").toHaveLength(0);
+
+    //     Drifts below 3.1V while holding (1716 reads ~3.00V): one check-in, no
+    //     panel; from then on the Worker treats it as plain low battery (and
+    //     offline once silent), not "waiting to be charged".
+    const FLOOR_ADC = { SIM_ADC_RAW: "1716" };
+    const floorBoot = runSimulatorOnce({
+      board: "ee02",
+      server: wrangler.baseUrl,
+      exportPath: path.join(workDir, "ee02-boot8b-battery-floor.jpg"),
+      env: FLOOR_ADC,
+    });
+    expect(floorBoot.stdout).toContain("below the no-refresh floor");
+    expect(floorBoot.stdout).toContain("Fetching device config");
+    expect(floorBoot.exportedJpegPaths, "the floor report must not refresh").toHaveLength(0);
+    const floorDevice = (await admin.getDevices()).find((d) => d.mac === ee02Claim.mac)!;
+    expect(floorDevice.health.battery_critical, "below 3.1V it's no longer 'waiting to be charged'").toBe(false);
+    expect(floorDevice.health.low_battery).toBe(true);
+    //     ...and only once per hold.
+    const floorAgain = runSimulatorOnce({
+      board: "ee02",
+      server: wrangler.baseUrl,
+      exportPath: path.join(workDir, "ee02-boot8c-battery-floor-again.jpg"),
+      env: FLOOR_ADC,
+    });
+    expect(floorAgain.stdout).not.toContain("Fetching device config");
+
+    //     Charged: resume, report ok, and replace the icon image.
+    await assertDisplaysUploadedImage("ee02", "boot9-battery-resume", ee02Image.packedHash, { env: { SIM_ADC_RAW: "2290" } });
+    const resumedDevice = (await admin.getDevices()).find((d) => d.mac === ee02Claim.mac)!;
+    expect(resumedDevice.health.battery_critical).toBe(false);
+
     // 8. Deleting the bucket must actually succeed - a bucket with an image
     //    that has variant rows for both boards (migrations/
     //    0019_image_board_variants.sql) previously tripped a FOREIGN KEY

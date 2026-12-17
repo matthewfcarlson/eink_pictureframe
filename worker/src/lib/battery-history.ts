@@ -25,14 +25,35 @@ export const MAX_HISTORY_DAYS = 365;
 const MAX_LIST_PAGES = 40;
 const MAX_EPOCH = 9_999_999_999;
 
-type EntryMeta = { v?: number };
+/** v = volts; w / r = how long the frame's *previous* wake lasted and how much
+ *  of it was the panel refresh, in ms (X-Last-Wake-Ms / X-Last-Refresh-Ms,
+ *  firmware newer than 0.5.6; absent on older samples). */
+type EntryMeta = { v?: number; w?: number; r?: number };
+
+export type BatterySample = { t: number; v: number; w?: number; r?: number };
 
 export type BatteryHistoryDay = {
   /** UTC date, YYYY-MM-DD. */
   date: string;
-  samples: { t: number; v: number }[];
+  samples: BatterySample[];
   refreshes: number;
 };
+
+/** What the frame reported about its previous wake, both in ms. */
+export type WakeTelemetry = { wakeMs: number; refreshMs: number };
+
+/** A whole wake over this is a bogus header, not a frame (firmware's longest
+ *  timeouts add up to a few minutes). */
+const MAX_WAKE_MS = 30 * 60 * 1000;
+
+/** Parses X-Last-Wake-Ms / X-Last-Refresh-Ms; null unless both are sane. */
+export function parseWakeTelemetry(wake: string | null | undefined, refresh: string | null | undefined): WakeTelemetry | null {
+  if (!wake || !refresh || !/^\d{1,9}$/.test(wake) || !/^\d{1,9}$/.test(refresh)) return null;
+  const wakeMs = Number(wake);
+  const refreshMs = Number(refresh);
+  if (wakeMs <= 0 || wakeMs > MAX_WAKE_MS || refreshMs > wakeMs) return null;
+  return { wakeMs, refreshMs };
+}
 
 function revStamp(epochSeconds: number): string {
   return String(MAX_EPOCH - epochSeconds).padStart(10, "0");
@@ -43,11 +64,18 @@ export function isoDay(epochSeconds: number): string {
   return new Date(epochSeconds * 1000).toISOString().slice(0, 10);
 }
 
-export async function recordBatterySample(env: Env, mac: string, voltage: number, now: number): Promise<void> {
+export async function recordBatterySample(
+  env: Env,
+  mac: string,
+  voltage: number,
+  now: number,
+  wake: WakeTelemetry | null = null
+): Promise<void> {
   const v = Math.round(voltage * 100) / 100;
+  const metadata: EntryMeta = wake ? { v, w: wake.wakeMs, r: wake.refreshMs } : { v };
   await env.KV.put(kvKeys.historyEntry(mac, revStamp(now), "b"), String(v), {
     expirationTtl: BATTERY_HISTORY_TTL_SECONDS,
-    metadata: { v } satisfies EntryMeta,
+    metadata,
   });
 }
 
@@ -86,7 +114,10 @@ export async function getBatteryHistory(env: Env, mac: string, days: number, now
       const bucket = byDate.get(isoDay(t));
       if (!bucket) continue; // future-dated (clock skew), outside the range
       if (kind === "r") bucket.refreshes += 1;
-      else if (typeof key.metadata?.v === "number") bucket.samples.push({ t, v: key.metadata.v });
+      else if (typeof key.metadata?.v === "number") {
+        const { v, w, r } = key.metadata;
+        bucket.samples.push(typeof w === "number" && typeof r === "number" ? { t, v, w, r } : { t, v });
+      }
     }
     if (reachedStart || res.list_complete) break;
     cursor = res.cursor;

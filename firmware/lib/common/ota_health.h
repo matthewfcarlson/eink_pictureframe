@@ -58,6 +58,12 @@ public:
     // authenticated round trip to the server). No-op if no OTA is pending confirmation.
     void confirmHealthy();
 
+    // This boot was a low-battery hold wake (battery_guard.h): it never tries the
+    // network, so it says nothing about whether the firmware works. Take it back
+    // off the unconfirmed-boot count, or a frame that updated just before its
+    // battery went critical would be rolled back by hold wakes alone.
+    void uncountBoot();
+
     // A crash/rollback report is queued and ready to upload.
     bool hasPendingReport() const;
     String getPendingReportJson() const;

@@ -543,9 +543,30 @@ Work through these in order — each step isolates one variable before moving on
 ## Power Consumption
 
 - **Active (WiFi + display refresh)**: ~150-200mA
-- **Deep sleep**: ~10µA
+- **Deep sleep**: the ESP32-S3 itself is ~10µA, but the board total is
+  unmeasured. Battery history from a field EE02 (Oct-Dec 2026, firmware
+  0.5.6) put sleep at roughly half of all battery use, which is why
+  `enterDeepSleep()` now latches the panel-power and battery-divider pins LOW
+  (`gpio_hold_en`). Measure a sleeping frame to confirm before trusting any
+  number here.
 
-For battery operation, increase the sleep interval to maximize battery life. At 15-minute intervals, the device is active for roughly 1 minute per hour.
+Each wake reports how long its predecessor took (`X-Last-Wake-Ms`,
+`X-Last-Refresh-Ms`); `/admin`'s battery modal shows the averages. The
+refresh interval is the biggest lever: every wake costs a WiFi connect, a
+download and a ~30s panel refresh.
+
+**Low battery** (`lib/common/battery_guard.h`): at <= 3.25V resting the frame
+makes one last refresh with a small battery icon in the corner
+(`battery_icon.h`), reports `X-Battery-State: critical` (the owner gets an
+email), and then only wakes hourly to read the ADC - no WiFi, no panel -
+until it reads >= 3.7V (charging). Below 3.10V, or right after a brownout
+reset at <= 3.40V, it skips even that last refresh (a brownout on a better
+cell only skips that one wake's refresh, without latching). External power
+(> 5V on the divider) or entering config mode ends a hold. The latch is in NVS so a brownout
+can't loop it; if the latching wake couldn't reach the server, up to three
+hold wakes retry the report. A holding frame that drifts below 3.10V checks
+in once more (no refresh) so the Worker switches from "battery empty,
+waiting to be charged" to ordinary low-battery and offline alerts. Firmware updates wait for >= 3.5V.
 
 ## Credits
 

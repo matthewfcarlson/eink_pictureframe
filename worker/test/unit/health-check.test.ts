@@ -77,6 +77,8 @@ interface SeedDevice {
   displayStatus?: string | null;
   displayAlertedAt?: number | null;
   displayNextReminderAt?: number | null;
+  batteryState?: string | null;
+  batteryCriticalAlertedAt?: number | null;
 }
 
 function seed(db: DatabaseSync, devices: SeedDevice[], webhookOwners: string[] = []) {
@@ -87,13 +89,16 @@ function seed(db: DatabaseSync, devices: SeedDevice[], webhookOwners: string[] =
   const insDev = db.prepare(
     `INSERT INTO devices (mac, user_id, label, created_at, last_seen_at, last_battery_voltage, secret,
                           offline_alerted_at, low_battery_alerted_at, next_reminder_at, alerts_muted,
-                          display_status, display_alerted_at, display_next_reminder_at)
-     VALUES (?, ?, ?, 0, ?, ?, 'secret', ?, ?, ?, ?, ?, ?, ?)`
+                          display_status, display_alerted_at, display_next_reminder_at,
+                          battery_state, battery_critical_alerted_at)
+     VALUES (?, ?, ?, 0, ?, ?, 'secret', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   for (const d of devices) {
-    insDev.run(d.mac, d.user, "Frame " + d.mac, d.lastSeen, d.volts ?? 3.9, d.offlineAlertedAt ?? null,
+    // undefined = a healthy default; an explicit null stays NULL (no reading).
+    insDev.run(d.mac, d.user, "Frame " + d.mac, d.lastSeen, d.volts === undefined ? 3.9 : d.volts, d.offlineAlertedAt ?? null,
       d.lowAlertedAt ?? null, d.nextReminderAt ?? null, d.muted ? 1 : 0,
-      d.displayStatus ?? null, d.displayAlertedAt ?? null, d.displayNextReminderAt ?? null);
+      d.displayStatus ?? null, d.displayAlertedAt ?? null, d.displayNextReminderAt ?? null,
+      d.batteryState ?? null, d.batteryCriticalAlertedAt ?? null);
   }
   const insHook = db.prepare(
     "INSERT INTO notification_webhooks (id, user_id, url, format, signing_secret, created_at) VALUES (?, ?, ?, 'json', 'aa', 0)"
@@ -140,8 +145,9 @@ describe("selectAlertCandidates", () => {
       return {
         mac: mac(i),
         user: "u" + (i % 50),
-        lastSeen: pick([lastSeen, NOW - OFFLINE_AFTER_SECONDS, NOW - OFFLINE_AFTER_SECONDS - 1, NOW - 2 * OFFLINE_AFTER_SECONDS]),
-        volts: pick([null, 0, 3.3, 3.49, 3.5, 3.6, 3.69, 3.7, 4.25]),
+        lastSeen: pick([lastSeen, NOW - OFFLINE_AFTER_SECONDS, NOW - OFFLINE_AFTER_SECONDS - 1, NOW - 2 * OFFLINE_AFTER_SECONDS,
+          NOW - 14 * DAY, NOW - 14 * DAY - 1]),
+        volts: pick([null, 0, 3.0, 3.09, 3.1, 3.25, 3.3, 3.49, 3.5, 3.6, 3.69, 3.7, 4.25]),
         offlineAlertedAt: pick([null, null, NOW - 10 * DAY]),
         lowAlertedAt: pick([null, null, NOW - DAY]),
         nextReminderAt: pick([null, NOW - H, NOW, NOW + DAY]),
@@ -149,6 +155,8 @@ describe("selectAlertCandidates", () => {
         displayStatus: pick([null, "ok", "no_busy", "timeout"]),
         displayAlertedAt: pick([null, null, NOW - 3 * DAY]),
         displayNextReminderAt: pick([null, NOW - H, NOW, NOW + DAY]),
+        batteryState: pick([null, null, "ok", "critical"]),
+        batteryCriticalAlertedAt: pick([null, null, NOW - 2 * DAY]),
       };
     });
   }
@@ -168,6 +176,7 @@ describe("selectAlertCandidates", () => {
             low_battery_alerted_at: d.lowAlertedAt ?? null, next_reminder_at: d.nextReminderAt ?? null,
             display_status: d.displayStatus ?? null, display_alerted_at: d.displayAlertedAt ?? null,
             display_next_reminder_at: d.displayNextReminderAt ?? null,
+            battery_state: d.batteryState ?? null, battery_critical_alerted_at: d.batteryCriticalAlertedAt ?? null,
           });
           return planDeviceAlerts(input, NOW, { suppressNewOfflineSince: suppress }).alerts.length > 0;
         })
@@ -339,5 +348,89 @@ describe("display fault alerts", () => {
     const input = { mac: "m", label: null, lastSeenAt: NOW - 60, batteryVoltage: 3.9, offlineAlertedAt: null, lowBatteryAlertedAt: null, displayStatus: "no_busy" };
     const held = planDeviceAlerts(input, NOW, { suppressNewOfflineSince: NOW - 2 * OFFLINE_AFTER_SECONDS });
     expect(held.alerts.map((a) => a.kind)).toEqual(["display_fault"]);
+  });
+});
+
+describe("critical battery alerts", () => {
+  const dev = (o: Partial<SeedDevice> = {}): SeedDevice => ({ mac: mac(1), user: "u1", lastSeen: NOW - 600, ...o });
+  const state = (db: DatabaseSync) =>
+    db.prepare("SELECT battery_critical_alerted_at, low_battery_alerted_at, offline_alerted_at FROM devices").get();
+  const kinds = async () => JSON.parse(await fetchCalls.at(-1)!.text()).alerts.map((a: { kind: string }) => a.kind);
+
+  it("sends one battery_critical (instead of low_battery), no offline while it holds, then battery_ok once charged", async () => {
+    const { env, db } = makeEnv();
+    seed(db, [dev({ volts: 3.24, batteryState: "critical" })], ["u1"]);
+
+    expect((await runDeviceHealthCheck(env, NOW)).alerts).toBe(1);
+    expect(await kinds()).toEqual(["battery_critical"]);
+    expect(state(db)).toEqual({ battery_critical_alerted_at: NOW, low_battery_alerted_at: NOW, offline_alerted_at: null });
+
+    // The frame stops checking in on purpose: up to two weeks of silence send nothing.
+    for (const day of [1, 2, 8, 13]) {
+      expect((await runDeviceHealthCheck(env, NOW + day * DAY)).candidates).toBe(0);
+    }
+
+    // Charged: the frame resumes and reports ok + a healthy voltage.
+    db.prepare("UPDATE devices SET last_seen_at = ?, last_battery_voltage = 4.25, battery_state = 'ok', battery_critical_alerted_at = NULL")
+      .run(NOW + 13 * DAY + 600);
+    expect((await runDeviceHealthCheck(env, NOW + 13 * DAY + 660)).alerts).toBe(1);
+    expect(await kinds()).toEqual(["battery_ok"]);
+    expect(state(db)).toEqual({ battery_critical_alerted_at: null, low_battery_alerted_at: null, offline_alerted_at: null });
+  });
+
+  it("a brownout report at 3.6V alerts battery_critical without a battery_ok alongside it", async () => {
+    const { env, db } = makeEnv();
+    seed(db, [dev({ volts: 3.6, batteryState: "critical" })], ["u1"]);
+    expect((await runDeviceHealthCheck(env, NOW)).alerts).toBe(1);
+    expect(await kinds()).toEqual(["battery_critical"]);
+    expect(state(db)).toEqual({ battery_critical_alerted_at: NOW, low_battery_alerted_at: NOW, offline_alerted_at: null });
+    // Next hour (still critical, 3.6V is inside the hysteresis band): nothing.
+    expect((await runDeviceHealthCheck(env, NOW + H)).candidates).toBe(0);
+  });
+
+  it("a frame whose critical state was cleared without alerting still gets its low_battery alert", () => {
+    const plan = planDeviceAlerts(
+      { mac: "m", label: null, lastSeenAt: NOW - 60, batteryVoltage: 3.6, offlineAlertedAt: null, lowBatteryAlertedAt: null,
+        batteryState: "critical", batteryCriticalAlertedAt: NOW - DAY },
+      NOW
+    );
+    expect(plan.alerts.map((a) => a.kind)).toEqual(["low_battery"]);
+  });
+
+  it("below 3.1V a critical frame is just low battery, then offline after a day of silence", async () => {
+    const { env, db } = makeEnv();
+    // Held since 3.2V (critical alert sent), then its one floor check-in reported 3.05V.
+    seed(db, [dev({ volts: 3.05, batteryState: "critical", batteryCriticalAlertedAt: NOW - 2 * DAY, lowAlertedAt: NOW - 2 * DAY })], ["u1"]);
+    expect((await runDeviceHealthCheck(env, NOW)).candidates).toBe(0); // still checking in: nothing new
+    expect((await runDeviceHealthCheck(env, NOW + DAY)).alerts).toBe(1);
+    const body = JSON.parse(await fetchCalls.at(-1)!.text());
+    expect(body.alerts.map((a: { kind: string }) => a.kind)).toEqual(["offline"]);
+    expect(body.text).toContain("probably run out of charge");
+  });
+
+  it("a frame that first reports critical below 3.1V gets low_battery (no battery_critical)", () => {
+    const plan = planDeviceAlerts(
+      { mac: "m", label: null, lastSeenAt: NOW - 60, batteryVoltage: 3.05, offlineAlertedAt: null, lowBatteryAlertedAt: null,
+        batteryState: "critical", batteryCriticalAlertedAt: null },
+      NOW
+    );
+    expect(plan.alerts.map((a) => a.kind)).toEqual(["low_battery"]);
+  });
+
+  it("stops treating the silence as deliberate after two weeks: then it's offline", async () => {
+    const { env, db } = makeEnv();
+    seed(db, [dev({ volts: 3.2, batteryState: "critical", batteryCriticalAlertedAt: NOW - 600, lowAlertedAt: NOW - 600 })], ["u1"]);
+    expect((await runDeviceHealthCheck(env, NOW + 14 * DAY - 600)).candidates).toBe(0);
+    expect((await runDeviceHealthCheck(env, NOW + 14 * DAY)).alerts).toBe(1);
+    expect(await kinds()).toEqual(["offline"]);
+  });
+
+  it("does not report a still-offline critical frame as back online", () => {
+    const input = {
+      mac: "m", label: null, lastSeenAt: NOW - 3 * DAY, batteryVoltage: 3.2,
+      offlineAlertedAt: NOW - DAY, lowBatteryAlertedAt: NOW - 3 * DAY, nextReminderAt: NOW - 1,
+      batteryState: "critical", batteryCriticalAlertedAt: NOW - 3 * DAY,
+    };
+    expect(planDeviceAlerts(input, NOW).alerts).toEqual([]);
   });
 });

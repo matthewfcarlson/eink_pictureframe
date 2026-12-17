@@ -1201,7 +1201,19 @@ function batteryPillHtml(voltage: number): string {
 // Charts are hand-built SVG — no chart library — drawn with the page's CSS
 // color variables so they follow the theme. Hover/long-press titles carry the
 // exact numbers.
-type BatteryHistoryDay = { date: string; refreshes: number; samples: { t: number; v: number }[] };
+type BatteryHistoryDay = { date: string; refreshes: number; samples: { t: number; v: number; w?: number; r?: number }[] };
+
+/** "Awake ~18s per wake (refresh ~31s)" from the samples that carry wake
+ *  telemetry (firmware newer than 0.5.6): what a wake costs, the battery's big spender. */
+function wakeSummaryText(days: BatteryHistoryDay[]): string {
+  const wakes = days.flatMap((d) => d.samples).filter((s) => typeof s.w === "number");
+  if (wakes.length === 0) return "";
+  const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
+  const awake = avg(wakes.map((s) => s.w!)) / 1000;
+  const refreshing = wakes.filter((s) => (s.r ?? 0) > 0).map((s) => s.r!);
+  return " · awake ~" + awake.toFixed(1) + "s per wake" +
+    (refreshing.length ? " (panel refresh ~" + (avg(refreshing) / 1000).toFixed(1) + "s)" : "");
+}
 
 const SVG_W = 600;
 const SVG_PAD = { l: 38, r: 10, t: 10, b: 22 };
@@ -1287,7 +1299,7 @@ async function loadBatteryHistory(mac: string, rangeDays: number) {
       '<div class="inline-form" style="margin-bottom:12px;">' + ranges + "</div>" +
       '<p class="hint" style="margin:0 0 6px;">' +
         (latest ? "Latest: " + batteryPercent(latest.v) + "% (" + latest.v.toFixed(2) + "V) · " : "") +
-        readings + (readings === 1 ? " reading" : " readings") + "</p>" +
+        readings + (readings === 1 ? " reading" : " readings") + escapeHtml(wakeSummaryText(days)) + "</p>" +
       batteryLineChartHtml(days) +
       '<h4 style="margin:16px 0 6px;">Image refreshes</h4>' +
       '<p class="hint" style="margin:0 0 6px;">' + totalRefreshes + (totalRefreshes === 1 ? " refresh" : " refreshes") +
@@ -1326,7 +1338,12 @@ function renderDevicesTable(devices: any[]) {
         formatRelativeTime(d.last_seen_at) + "</span>"
       : '<span class="hint">never</span>';
     // Same evaluation the hourly alert check runs server-side (lib/device-health.ts).
-    const overdue = d.health && d.health.offline
+    const batteryCritical = d.health && d.health.battery_critical
+      ? ' <span class="pill red" title="Battery almost empty: the frame showed its last picture with a battery icon and stopped checking in. Charge it to bring it back.">battery empty</span>'
+      : "";
+    // A frame with a critical battery goes quiet on purpose - "battery empty"
+    // already says why, so it isn't also flagged overdue.
+    const overdue = d.health && d.health.offline && !batteryCritical
       ? ' <span class="pill red" title="Missed its expected check-in' + (d.alerts_muted ? " (alerts muted)" : "") + '">overdue</span>'
       : "";
     const displayFault = d.health && d.health.display_fault
@@ -1351,7 +1368,7 @@ function renderDevicesTable(devices: any[]) {
       "<td>" + board + "</td>" +
       "<td>" + currentImage + "</td>" +
       "<td>" + firmware + "</td>" +
-      "<td>" + lastSeen + overdue + displayFault + "</td>" +
+      "<td>" + lastSeen + overdue + batteryCritical + displayFault + "</td>" +
       '<td><button class="battery-link" title="Battery &amp; refresh history" onclick="openBatteryModal(' + jsArg(d.mac) + ', ' + jsArg(d.label || "") + ')">' + battery + "</button></td>" +
       '<td><button class="ghost sm" onclick="openBucketModal(' + jsArg(d.mac) + ')">Manage</button></td>' +
       '<td><button class="ghost sm" onclick="openScheduleModal(' + jsArg(d.mac) + ')">Manage</button></td>' +

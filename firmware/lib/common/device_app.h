@@ -55,6 +55,10 @@
 // packed-blob compression plan): a single-file, inflate-only extract of
 // miniz's tinfl - see that header's own comment for provenance.
 #include "tinfl.h"
+#include "battery_guard.h"
+#include "battery_icon.h"
+#include <esp_system.h>
+#include <driver/gpio.h>
 
 // Encrypted image buckets (see root CLAUDE.md's plan): the device's own P-256
 // keypair is generated once (ensureSharingKeyPair()) and used to unwrap each
@@ -102,7 +106,16 @@ struct RtcState {
     // since RTC memory isn't guaranteed to be zero after an OTA/software reset.
     uint8_t displayFaultStreak;     // consecutive non-ok refreshes
     uint8_t displayReportedStatus;  // RefreshStatus to send as X-Display-Status; 0 = nothing recorded
+    // Power telemetry for the previous wake, reported on the next
+    // /device_config (X-Last-Wake-Ms / X-Last-Refresh-Ms) - a wake can't report
+    // its own length before it ends. Only trusted when telemetryMagic matches:
+    // RTC memory after a power-on, brownout or OTA reboot may hold anything.
+    uint32_t telemetryMagic;
+    uint32_t lastWakeMs;     // millis() at deep sleep (app start to sleep; excludes the ~0.2s bootloader)
+    uint32_t lastRefreshMs;  // time spent in display.refresh() that wake; 0 = no refresh
 };
+
+constexpr uint32_t RTC_TELEMETRY_MAGIC = 0x57414B45;  // "WAKE"
 
 // Regular (non-RTC) per-boot state - re-derived fresh every wake.
 struct BucketKey {
@@ -124,6 +137,14 @@ struct RunState {
     // X-Display-Status to send on /device_config (nullptr = nothing recorded:
     // send no header rather than defaulting to "ok").
     const char* displayStatusToReport = nullptr;
+    // Previous wake's length / refresh time (0 = unknown), from RtcState.
+    uint32_t prevWakeMs = 0;
+    uint32_t prevRefreshMs = 0;
+    // X-Battery-State: "critical" on the wake that latches the low-battery
+    // hold (battery_guard.h), "ok" otherwise; nullptr = no battery reading.
+    const char* batteryState = nullptr;
+    // Draw the low-battery icon over this wake's image (the final refresh).
+    bool lowBatteryIcon = false;
     // Unwrapped fresh every wake by unwrapBucketKeys() (called from
     // syncRemoteConfigAndTime()) — never persisted, same as everything else
     // here; re-deriving via ECDH+HKDF each wake is cheap and means a dropped
@@ -149,6 +170,32 @@ inline String getBaseURL(ConfigManager& configManager) {
  * platform/board without hardware access to verify; hardening to setCACert()/
  * setCACertBundle() is a follow-up, not a blocker for moving off plain HTTP.
  */
+/**
+ * One TLS connection shared by /device_config and /image_packed, so a normal
+ * wake pays for one handshake instead of two: HTTPClient::end() leaves the
+ * socket open when the server allows keep-alive, and the next begin() on the
+ * same HTTPClient reuses it (or reconnects by itself if it was closed). Both
+ * the HTTPClient and the TLS client must outlive the two requests -
+ * ~HTTPClient() calls stop() on its client, so a function-local HTTPClient
+ * (Arduino core 2.0.17) would close the socket on return and nothing would be
+ * reused. The rarer requests (crash reports, OTA) keep their own clients and
+ * close this connection first: two TLS sessions at once is more RAM than EE04
+ * can spare.
+ */
+inline WiFiClientSecure& sharedSecureClient() {
+    static WiFiClientSecure client;
+    return client;
+}
+
+inline HTTPClient& sharedHttpClient() {
+    static HTTPClient http;
+    return http;
+}
+
+inline void closeSharedConnection() {
+    sharedSecureClient().stop();
+}
+
 inline bool beginRequest(HTTPClient& http, WiFiClientSecure& secureClient, ConfigManager& configManager, const String& url) {
     if (configManager.getUseHttps()) {
         secureClient.setInsecure();
@@ -172,8 +219,12 @@ inline String getMACAddressClean() {
  * GPIO6 enables the divider circuit, GPIO1 reads the divided voltage - same
  * circuit on every board (EE02's was copied from EE04's reference docs).
  * Returns voltage in volts (e.g., 3.85), or -1.0 if reading seems invalid.
+ * `rawOut`, if given, gets the unfiltered reading (-1 with no battery
+ * circuit): above 5V means external power, which the low-battery hold treats
+ * as "plugged in" even though it's no use as a battery reading.
  */
-inline float readBatteryVoltage() {
+inline float readBatteryVoltage(float* rawOut = nullptr) {
+    if (rawOut != nullptr) *rawOut = -1.0f;
 #ifndef PIN_BATTERY_ADC
     // Boards with no battery circuit (e.g. the 133c02-7in09 dev kit) don't
     // define the ADC pins; -1 means "no reading" to every caller.
@@ -194,6 +245,7 @@ inline float readBatteryVoltage() {
     digitalWrite(PIN_ADC_ENABLE, LOW);
 
     float voltage = (avgAdc / 4096.0) * BATTERY_SCALE;
+    if (rawOut != nullptr) *rawOut = voltage;
 
     if (voltage < 0.5 || voltage > 5.0) {
         Serial.printf("Battery: ADC=%.0f, voltage=%.2fV (out of range)\n", avgAdc, voltage);
@@ -995,11 +1047,18 @@ inline bool syncRemoteConfigAndTime(ConfigManager& configManager, RunState& run)
     String configUrl = getBaseURL(configManager) + DEVICE_CONFIG_ENDPOINT;
     Serial.printf("Fetching device config from: %s\n", configUrl.c_str());
 
-    HTTPClient http;
-    WiFiClientSecure secureClient;
-    beginRequest(http, secureClient, configManager, configUrl);
+    HTTPClient& http = sharedHttpClient();
+    beginRequest(http, sharedSecureClient(), configManager, configUrl);
     http.setTimeout(HTTP_TIMEOUT_MS);
     addCommonHeaders(http, DEVICE_CONFIG_ENDPOINT, configManager, run.batteryVoltage, run.displayStatusToReport);
+    // Unsigned, like X-Battery-Voltage (the Worker validates the values). A
+    // forged X-Battery-State can send a spurious email and hold back offline
+    // alerts, but the Worker caps that at 14 days of silence.
+    if (run.batteryState != nullptr) http.addHeader("X-Battery-State", run.batteryState);
+    if (run.prevWakeMs > 0) {
+        http.addHeader("X-Last-Wake-Ms", String(run.prevWakeMs));
+        http.addHeader("X-Last-Refresh-Ms", String(run.prevRefreshMs));
+    }
     // Only headers named here are readable back (see fetchAndDisplayImage()).
     const char* configHeaderKeys[] = {"X-Response-Signature"};
     http.collectHeaders(configHeaderKeys, 1);
@@ -1300,6 +1359,9 @@ inline bool connectWiFi(ConfigManager& configManager, RtcState& rtc) {
 }
 
 inline void disconnectWiFi() {
+    // Every way out of a wake goes through here, including into config mode,
+    // where BLE needs the RAM a kept-alive TLS session would still hold.
+    closeSharedConnection();
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
     Serial.println("WiFi disconnected");
@@ -1466,16 +1528,17 @@ inline bool decryptChunksInflate(mbedtls_gcm_context& gcmCtx, size_t cipherLen, 
 template <typename DisplayT>
 ImageFetchResult fetchAndDisplayImage(DisplayT& display, ConfigManager& configManager, RtcState& rtc, RunState& run) {
     String url = configManager.getFullURL();
-    if (rtc.lastImageHash[0] != '\0') {
+    // The low-battery final refresh always downloads: a 304 would leave
+    // nothing to draw the battery icon on.
+    if (rtc.lastImageHash[0] != '\0' && !run.lowBatteryIcon) {
         url += (url.indexOf('?') >= 0 ? "&" : "?");
         url += "known_hash=";
         url += rtc.lastImageHash;
     }
     Serial.printf("Fetching image from: %s\n", url.c_str());
 
-    HTTPClient http;
-    WiFiClientSecure secureClient;
-    beginRequest(http, secureClient, configManager, url);
+    HTTPClient& http = sharedHttpClient();
+    beginRequest(http, sharedSecureClient(), configManager, url);
     http.setTimeout(IMAGE_INITIAL_RESPONSE_TIMEOUT_MS);
     addCommonHeaders(http, configManager.getImageEndpoint(), configManager, run.batteryVoltage);
 
@@ -1751,7 +1814,21 @@ ImageFetchResult fetchAndDisplayImage(DisplayT& display, ConfigManager& configMa
         return ImageFetchResult::FAILED;
     }
 
+    if (run.lowBatteryIcon) {
+        Serial.println("Battery critical - drawing the battery icon on this (final) image");
+        BatteryIcon::draw(display);
+    }
+
+    // Nothing after the download needs the network: drop WiFi before the
+    // ~30s refresh rather than after it. Saves the radio's idle current for
+    // the whole refresh and lowers the peak draw while the panel's booster is
+    // running - the moment a weak battery browns out.
+    closeSharedConnection();
+    disconnectWiFi();
+
+    uint32_t refreshStart = millis();
     display.refresh();
+    rtc.lastRefreshMs = millis() - refreshStart;
 
     // A refresh that never saw BUSY (no panel) or never got it released must not
     // count as "displayed": clearing the committed hash makes every wake refetch
@@ -1778,7 +1855,55 @@ ImageFetchResult fetchAndDisplayImage(DisplayT& display, ConfigManager& configMa
     return ImageFetchResult::UPDATED;
 }
 
-inline void enterDeepSleep(uint32_t sleepSeconds) {
+/**
+ * Pins that must stay LOW through deep sleep: the panel's power switch and the
+ * battery divider's enable. In deep sleep the chip stops driving its pads, so
+ * a plain digitalWrite(LOW) before sleeping only lasts until the chip is
+ * asleep; after that the pin floats (or follows a board pull-up) and can
+ * leave the panel rail or the divider partly on for the whole night. Battery
+ * history from a field EE02 showed sleep using about half the battery, far
+ * more than the ESP32's own deep-sleep current. gpio_hold_en() latches the
+ * pad; gpio_deep_sleep_hold_en() extends that through deep sleep for the
+ * digital pads (GPIO43).
+ *
+ * A held pad ignores every write until released, so each board's setup()
+ * calls releaseSleepHolds() before anything (display, ADC) touches these pins.
+ */
+inline void holdPinLow(int pin) {
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, LOW);
+    gpio_hold_en(static_cast<gpio_num_t>(pin));
+}
+
+inline void releaseSleepHolds() {
+    // Configure LOW while still held, then release: the pad goes straight from
+    // held-LOW to driven-LOW with no floating moment in between.
+#ifdef PIN_POWER
+    pinMode(PIN_POWER, OUTPUT);
+    digitalWrite(PIN_POWER, LOW);
+    gpio_hold_dis(static_cast<gpio_num_t>(PIN_POWER));
+#endif
+#ifdef PIN_ADC_ENABLE
+    pinMode(PIN_ADC_ENABLE, OUTPUT);
+    digitalWrite(PIN_ADC_ENABLE, LOW);
+    gpio_hold_dis(static_cast<gpio_num_t>(PIN_ADC_ENABLE));
+#endif
+    gpio_deep_sleep_hold_dis();
+}
+
+/**
+ * Manual escape from the low-battery hold: entering config mode (button held
+ * at boot, or re-provisioning) clears it, so a frame can't be stuck holding
+ * because of a battery reading that never recovers. If the battery really is
+ * empty, the next wake latches again.
+ */
+inline void clearBatteryHold(ConfigManager& configManager) {
+    configManager.setBatteryHold(false);
+    configManager.setBatteryReportRetries(0);
+    configManager.setBatteryFloorReported(false);
+}
+
+inline void enterDeepSleep(uint32_t sleepSeconds, RtcState& rtc) {
     uint32_t sleepMinutes = sleepSeconds / 60;
     uint32_t remainderSeconds = sleepSeconds % 60;
     Serial.printf("Entering deep sleep for %lu minutes %lu seconds...\n", sleepMinutes, remainderSeconds);
@@ -1787,10 +1912,25 @@ inline void enterDeepSleep(uint32_t sleepSeconds) {
     esp_sleep_enable_timer_wakeup(sleepTime);
 
 #ifdef PIN_POWER
-    // Turn off display power to save energy - only boards with a dedicated
-    // power-enable pin (currently just EE02) need this.
-    digitalWrite(PIN_POWER, LOW);
+    // Display power off (boards with a power-enable pin), and kept off. With
+    // the rail cut, stop driving the panel's inputs too:
+    // gpio_deep_sleep_hold_en() holds *every* digital pad at its current
+    // state, and a control line held HIGH into an unpowered panel back-feeds
+    // it all night through its input protection diodes. (EE02's driver already
+    // released them after its refresh; this covers every path and board.)
+    holdPinLow(PIN_POWER);
+    const int panelSignalPins[] = {PIN_CS_MASTER, PIN_CS_SLAVE, PIN_DC, PIN_RESET, PIN_SPI_CLK, PIN_SPI_MOSI};
+    for (int pin : panelSignalPins) pinMode(pin, INPUT);
 #endif
+#ifdef PIN_ADC_ENABLE
+    holdPinLow(PIN_ADC_ENABLE);
+#endif
+    gpio_deep_sleep_hold_en();
+
+    rtc.lastWakeMs = millis();
+    rtc.telemetryMagic = RTC_TELEMETRY_MAGIC;
+    Serial.printf("Awake for %lu ms (refresh %lu ms)\n", static_cast<unsigned long>(rtc.lastWakeMs),
+                  static_cast<unsigned long>(rtc.lastRefreshMs));
 
     Serial.println("Going to sleep now...");
     Serial.flush();
@@ -1818,19 +1958,103 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
     Serial.println("NORMAL OPERATION MODE");
     Serial.println("========================================\n");
 
-    // Read battery voltage before WiFi (ADC can be noisy during WiFi)
-    run.batteryVoltage = readBatteryVoltage();
+    // The previous wake's length, for X-Last-Wake-Ms; then start this one's.
+    if (rtc.telemetryMagic == RTC_TELEMETRY_MAGIC) {
+        run.prevWakeMs = rtc.lastWakeMs;
+        run.prevRefreshMs = rtc.lastRefreshMs;
+    }
+    rtc.telemetryMagic = 0;
+    rtc.lastWakeMs = 0;
+    rtc.lastRefreshMs = 0;
+
+    // Read battery voltage before WiFi (ADC can be noisy during WiFi), and
+    // before anything heavy: it decides what this wake may do.
+    float rawBatteryVoltage = -1.0f;
+    run.batteryVoltage = readBatteryVoltage(&rawBatteryVoltage);
     run.displayStatusToReport = displayStatusToReport(rtc);
+
+    const bool brownoutReset = esp_reset_reason() == ESP_RST_BROWNOUT;
+    const bool wasHolding = configManager.getBatteryHold();
+    // External power (> 5V on the divider) isn't a battery reading, but for the
+    // hold it means "plugged in": let decide() see it, so it resumes.
+    const float guardVoltage =
+        rawBatteryVoltage > BATTERY_EXTERNAL_POWER_VOLTAGE ? rawBatteryVoltage : run.batteryVoltage;
+    BatteryGuard::Action battery = BatteryGuard::decide(guardVoltage, wasHolding, brownoutReset);
+    if (battery == BatteryGuard::Action::Hold && run.batteryVoltage > 0 && configManager.getBatteryReportRetries() > 0) {
+        // The wake that latched never reached the server: try the report (and,
+        // if the battery allows, the icon refresh) again, a bounded number of times.
+        configManager.setBatteryReportRetries(configManager.getBatteryReportRetries() - 1);
+        battery = BatteryGuard::retryAction(run.batteryVoltage, brownoutReset);
+        Serial.printf("Battery critical report still undelivered - retrying (%u left)\n",
+                      configManager.getBatteryReportRetries());
+    } else if (battery == BatteryGuard::Action::Hold &&
+               BatteryGuard::shouldReportFloor(run.batteryVoltage, configManager.getBatteryFloorReported())) {
+        // Fell below the floor while holding: tell the Worker once (no panel),
+        // so it reports this frame as low battery / offline from here on.
+        Serial.println("Battery fell below the no-refresh floor while holding - reporting it");
+        battery = BatteryGuard::Action::CheckInOnly;
+        // Up to BATTERY_REPORT_RETRIES more hold wakes retry it if this one
+        // doesn't get through (the retry path above, cleared on success).
+        configManager.setBatteryReportRetries(BATTERY_REPORT_RETRIES);
+    }
+    if (battery == BatteryGuard::Action::CheckInOnly && run.batteryVoltage > 0 &&
+        run.batteryVoltage < BATTERY_NO_REFRESH_VOLTAGE) {
+        // Set before the attempt (like the latch), so a brownout during it
+        // can't restart the floor report with a fresh retry budget.
+        configManager.setBatteryFloorReported(true);
+    }
+    if (battery != BatteryGuard::Action::Normal) {
+        Serial.printf("Battery %.2fV%s - %s\n", run.batteryVoltage, brownoutReset ? " after a brownout" : "",
+                      BatteryGuard::actionName(battery));
+    }
+    switch (battery) {
+        case BatteryGuard::Action::Hold:
+            // Still low: no WiFi, no panel. The last image (with its battery
+            // icon) stays up on its own - e-paper needs no power to hold it.
+            otaHealth.uncountBoot();
+            enterDeepSleep(BATTERY_HOLD_CHECK_SECONDS, rtc);
+            return NormalModeResult::SLEEPING;
+        case BatteryGuard::Action::Resume:
+            configManager.setBatteryHold(false);
+            configManager.setBatteryReportRetries(0);
+            configManager.setBatteryFloorReported(false);
+            // Always download a fresh image to replace the one with the icon,
+            // even if the server would otherwise call it unchanged.
+            rtc.lastImageHash[0] = '\0';
+            break;
+        case BatteryGuard::Action::FinalRefresh:
+        case BatteryGuard::Action::CheckInOnly:
+            // Latch first: if WiFi or the refresh browns the chip out, the
+            // reboot finds the latch and holds instead of trying again.
+            if (!wasHolding) {
+                configManager.setBatteryHold(true);
+                configManager.setBatteryReportRetries(BATTERY_REPORT_RETRIES);
+            }
+            break;
+        case BatteryGuard::Action::Normal:
+        case BatteryGuard::Action::SkipRefresh:
+            break;
+    }
+    const bool batteryCritical =
+        battery == BatteryGuard::Action::FinalRefresh || battery == BatteryGuard::Action::CheckInOnly;
+    if (run.batteryVoltage > 0) run.batteryState = batteryCritical ? "critical" : "ok";
+    run.lowBatteryIcon = battery == BatteryGuard::Action::FinalRefresh;
+    const uint32_t criticalSleepSeconds = batteryCritical ? BATTERY_HOLD_CHECK_SECONDS : 0;
 
     if (!connectWiFi(configManager, rtc)) {
         Serial.println("WiFi connection failed!");
         disconnectWiFi();
-        enterDeepSleep(calculateSleepSeconds(configManager));
+        enterDeepSleep(criticalSleepSeconds ? criticalSleepSeconds : calculateSleepSeconds(configManager), rtc);
         return NormalModeResult::SLEEPING;
     }
 
     bool remoteConfigSynced = syncRemoteConfigAndTime(configManager, run);
     printClockStatus(configManager);
+    if (battery == BatteryGuard::Action::CheckInOnly && remoteConfigSynced) {
+        configManager.setBatteryReportRetries(0);  // the owner has been told
+    }
+    // (FinalRefresh keeps its retries until the icon refresh itself succeeds:
+    // a failed download would otherwise leave the frame silent with no icon.)
 
     if (configManager.getConsecutiveAuthFailures() >= AUTH_FAILURE_CONFIG_MODE_THRESHOLD) {
         // The server has explicitly rejected our signature AUTH_FAILURE_CONFIG_MODE_THRESHOLD
@@ -1859,6 +2083,7 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
         // works - cancel any pending OTA rollback watch and flush any queued crash/
         // rollback report now that we have connectivity. See ota_health.h.
         otaHealth.confirmHealthy();
+        if (otaHealth.hasPendingReport()) closeSharedConnection();
         sendCrashReportIfPending(otaHealth, configManager, run.batteryVoltage);
     }
 
@@ -1867,7 +2092,14 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
     // non-empty when this device's channel (stable/beta - set in /admin, not
     // a device-side concept) resolves to a release for THIS board (see
     // syncRemoteConfigAndTime / worker's lib/firmware-target.ts).
-    if (run.firmwareTargetVersion.length() > 0 && run.firmwareTargetVersion != FIRMWARE_VERSION) {
+    const bool updateOffered = run.firmwareTargetVersion.length() > 0 && run.firmwareTargetVersion != FIRMWARE_VERSION;
+    const bool batteryTooLowForOta = batteryCritical || battery == BatteryGuard::Action::SkipRefresh ||
+                                     (run.batteryVoltage > 0 && run.batteryVoltage < BATTERY_OTA_MIN_VOLTAGE);
+    if (updateOffered && batteryTooLowForOta) {
+        Serial.printf("Firmware %s offered, but the battery is too low (%.2fV) - postponing the update\n",
+                      run.firmwareTargetVersion.c_str(), run.batteryVoltage);
+    } else if (updateOffered) {
+        closeSharedConnection();
         String otaError;
         if (performFirmwareOTA(run.firmwareTargetVersion, run.firmwareTargetSha256, run.firmwareTargetSignature, configManager, run.batteryVoltage, otaError)) {
             Serial.println("Rebooting into new firmware...");
@@ -1887,7 +2119,39 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
         }
     }
 
-    if (wasDeepSleepWakeup() &&
+    if (batteryCritical && !remoteConfigSynced) {
+        // The critical report didn't get through (and without /device_config's
+        // bucket keys the image couldn't be decrypted anyway): leave the panel
+        // alone; a later hold wake retries (BATTERY_REPORT_RETRIES).
+        Serial.println("Battery critical but the server wasn't reached - holding; will retry the report");
+        disconnectWiFi();
+        enterDeepSleep(BATTERY_HOLD_CHECK_SECONDS, rtc);
+        return NormalModeResult::SLEEPING;
+    }
+
+    if (battery == BatteryGuard::Action::SkipRefresh) {
+        // Browned out on a cell that's otherwise fine: no latch, no alarm; just
+        // don't refresh straight into another brownout. Next scheduled wake
+        // refreshes as usual.
+        Serial.println("Browned out last boot - skipping this refresh; next scheduled wake tries again");
+        disconnectWiFi();
+        enterDeepSleep(calculateSleepSeconds(configManager), rtc);
+        return NormalModeResult::SLEEPING;
+    }
+
+    if (battery == BatteryGuard::Action::CheckInOnly) {
+        // Too low (or just browned out): the owner has been told via
+        // X-Battery-State; don't risk the panel.
+        Serial.println("Battery critical - not refreshing the panel; holding until charged");
+        disconnectWiFi();
+        enterDeepSleep(BATTERY_HOLD_CHECK_SECONDS, rtc);
+        return NormalModeResult::SLEEPING;
+    }
+
+    // The final low-battery refresh goes ahead even in quiet hours: it's the
+    // last one, and the icon is the owner's cue to charge the frame.
+    if (!run.lowBatteryIcon &&
+        wasDeepSleepWakeup() &&
         isClockValid() &&
         !isWithinActiveWindow(time(nullptr),
                               configManager.getActiveStartHour(),
@@ -1895,7 +2159,7 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
                               configManager.getTimezoneOffsetMinutes())) {
         Serial.println("Currently in quiet hours - skipping image fetch");
         disconnectWiFi();
-        enterDeepSleep(calculateSleepSeconds(configManager));
+        enterDeepSleep(calculateSleepSeconds(configManager), rtc);
         return NormalModeResult::SLEEPING;
     }
 
@@ -1904,14 +2168,21 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
             Serial.println("Image unchanged - going back to sleep");
             break;
         case ImageFetchResult::UPDATED:
+            if (run.lowBatteryIcon) configManager.setBatteryReportRetries(0);  // icon is up
             break;
         case ImageFetchResult::FAILED:
             Serial.println("Image fetch/display failed - keeping previous image on display");
             break;
     }
 
+    if (run.lowBatteryIcon) {
+        // Resuming must always redraw (the icon has to go), whatever the
+        // server says about the image being unchanged.
+        rtc.lastImageHash[0] = '\0';
+    }
+
     disconnectWiFi();
-    enterDeepSleep(calculateSleepSeconds(configManager));
+    enterDeepSleep(criticalSleepSeconds ? criticalSleepSeconds : calculateSleepSeconds(configManager), rtc);
     return NormalModeResult::SLEEPING;
 }
 

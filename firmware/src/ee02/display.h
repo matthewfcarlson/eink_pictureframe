@@ -39,7 +39,9 @@ class Spectra6Display : public EinkTextDisplay<Spectra6Display, DISPLAY_WIDTH, D
 public:
     Spectra6Display();
 
-    // Initialize display hardware
+    // Allocate (once) and clear the frame buffer. Does not power the panel:
+    // that happens only inside refresh(), so the panel isn't drawing current
+    // through a WiFi connect and a ~1MB download.
     bool begin();
 
     // Load pre-packed 4bpp image data directly into buffer
@@ -49,7 +51,8 @@ public:
     // Display the current buffer contents
     void refresh();
 
-    // Put display into deep sleep mode
+    // Put the controllers to sleep and cut panel power, if powered. A no-op
+    // otherwise (never clock commands into an unpowered panel).
     void sleep();
 
     // Get pointer to internal buffer (for direct manipulation)
@@ -65,6 +68,11 @@ private:
     // Frame buffer allocated in PSRAM
     uint8_t* buffer_;
     bool spiInitialized_;
+    bool powered_ = false;
+
+    // Panel rail on + control pins driven / rail off + pins released.
+    void powerUp();
+    void powerDown();
 
     // Hardware control
     void hardwareReset();

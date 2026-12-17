@@ -1,5 +1,7 @@
 import type { Env } from "../types";
 import {
+  CRITICAL_HOLD_FLOOR_VOLTAGE,
+  CRITICAL_HOLD_MAX_SECONDS,
   LOW_BATTERY_RECOVER_VOLTAGE,
   LOW_BATTERY_VOLTAGE,
   DISPLAY_FAULT_STATUSES,
@@ -42,6 +44,8 @@ interface DeviceRow {
   display_status: string | null;
   display_alerted_at: number | null;
   display_next_reminder_at: number | null;
+  battery_state: string | null;
+  battery_critical_alerted_at: number | null;
 }
 
 export function toHealthInput(row: DeviceRow): DeviceHealthInput {
@@ -56,6 +60,8 @@ export function toHealthInput(row: DeviceRow): DeviceHealthInput {
     displayStatus: row.display_status,
     displayAlertedAt: row.display_alerted_at,
     displayNextReminderAt: row.display_next_reminder_at,
+    batteryState: row.battery_state,
+    batteryCriticalAlertedAt: row.battery_critical_alerted_at,
   };
 }
 
@@ -94,22 +100,33 @@ export async function selectAlertCandidates(
   const cutoff = now - OFFLINE_AFTER_SECONDS;
   const suppressSince = opts.suppressNewOfflineSince ?? null;
   const faultList = DISPLAY_FAULT_STATUSES.map((s) => `'${s}'`).join(", ");
+  // evaluateDeviceHealth's batteryCritical; never NULL (IS + COALESCE), so NOT() is safe.
+  const critical =
+    "(battery_state IS 'critical' AND COALESCE(last_battery_voltage, 0) >= ?7 AND COALESCE(last_seen_at, 0) >= ?8)";
   const rows = await env.DB.prepare(
     `SELECT mac, user_id, label, last_seen_at, last_battery_voltage,
             offline_alerted_at, low_battery_alerted_at, next_reminder_at,
-            display_status, display_alerted_at, display_next_reminder_at
+            display_status, display_alerted_at, display_next_reminder_at,
+            battery_state, battery_critical_alerted_at
      FROM devices
      WHERE ${ELIGIBLE} AND (
-       -- went offline, not alerted yet (and not held back by the outage guard)
-       (last_seen_at < ?1 AND offline_alerted_at IS NULL AND NOT (?5 IS NOT NULL AND last_seen_at >= ?5))
+       -- went offline, not alerted yet (and not held back by the outage guard,
+       -- nor a frame that said its battery is critical and went quiet on purpose)
+       (last_seen_at < ?1 AND offline_alerted_at IS NULL AND NOT (?5 IS NOT NULL AND last_seen_at >= ?5)
+           AND NOT ${critical})
        -- still offline, reminder due
-       OR (last_seen_at < ?1 AND offline_alerted_at IS NOT NULL AND (next_reminder_at IS NULL OR next_reminder_at <= ?2))
+       OR (last_seen_at < ?1 AND offline_alerted_at IS NOT NULL AND (next_reminder_at IS NULL OR next_reminder_at <= ?2)
+           AND NOT ${critical})
        -- back online after an alert
        OR (last_seen_at >= ?1 AND offline_alerted_at IS NOT NULL)
-       -- battery went low
-       OR (low_battery_alerted_at IS NULL AND last_battery_voltage > 0 AND last_battery_voltage < ?3)
+       -- battery critical (the frame's own report), not alerted yet
+       OR (${critical} AND battery_critical_alerted_at IS NULL)
+       -- battery went low (a critical report counts as low at any voltage)
+       OR (low_battery_alerted_at IS NULL
+           AND ((last_battery_voltage > 0 AND last_battery_voltage < ?3) OR ${critical}))
        -- battery recovered (no usable reading also clears it, like evaluateDeviceHealth)
-       OR (low_battery_alerted_at IS NOT NULL AND NOT (COALESCE(last_battery_voltage, 0) > 0 AND last_battery_voltage < ?4))
+       OR (low_battery_alerted_at IS NOT NULL AND NOT (COALESCE(last_battery_voltage, 0) > 0 AND last_battery_voltage < ?4)
+           AND NOT ${critical})
        -- display faulty (frame is checking in, so the report is current), not alerted yet
        OR (last_seen_at >= ?1 AND display_alerted_at IS NULL AND display_status IN (${faultList}))
        -- display still faulty, reminder due
@@ -121,7 +138,16 @@ export async function selectAlertCandidates(
      ORDER BY last_seen_at DESC
      LIMIT ?6`
   )
-    .bind(cutoff, now, LOW_BATTERY_VOLTAGE, LOW_BATTERY_RECOVER_VOLTAGE, suppressSince, opts.limit ?? MAX_DEVICES_PER_RUN)
+    .bind(
+      cutoff,
+      now,
+      LOW_BATTERY_VOLTAGE,
+      LOW_BATTERY_RECOVER_VOLTAGE,
+      suppressSince,
+      opts.limit ?? MAX_DEVICES_PER_RUN,
+      CRITICAL_HOLD_FLOOR_VOLTAGE,
+      now - CRITICAL_HOLD_MAX_SECONDS
+    )
     .all<DeviceRow>();
   return rows.results;
 }
@@ -181,13 +207,14 @@ export async function runDeviceHealthCheck(env: Env, now = Math.floor(Date.now()
     updates.push(
       env.DB.prepare(
         `UPDATE devices SET offline_alerted_at = ?, low_battery_alerted_at = ?, next_reminder_at = ?,
-                display_alerted_at = ?, display_next_reminder_at = ? WHERE mac = ?`
+                display_alerted_at = ?, display_next_reminder_at = ?, battery_critical_alerted_at = ? WHERE mac = ?`
       ).bind(
         plan.offlineAlertedAt,
         plan.lowBatteryAlertedAt,
         plan.nextReminderAt,
         plan.displayAlertedAt,
         plan.displayNextReminderAt,
+        plan.batteryCriticalAlertedAt,
         row.mac
       )
     );

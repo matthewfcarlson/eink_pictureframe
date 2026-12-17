@@ -124,6 +124,21 @@ public:
     void recordAuthFailure();
     void clearAuthFailures();
 
+    // Low-battery latch (see battery_guard.h): set when the frame has made its
+    // final refresh (or decided not to risk one) and must leave the panel alone
+    // until the battery is charged. NVS, not RTC memory, because it has to
+    // survive the brownout reset it exists to prevent.
+    bool getBatteryHold();
+    void setBatteryHold(bool hold);
+    // Check-ins left to deliver the "critical" report if the wake that latched
+    // the hold couldn't reach the server (0 = delivered / nothing pending).
+    uint8_t getBatteryReportRetries();
+    void setBatteryReportRetries(uint8_t retries);
+    // Whether this hold has already reported a reading below
+    // BATTERY_NO_REFRESH_VOLTAGE (one attempt per hold - see battery_guard.h).
+    bool getBatteryFloorReported();
+    void setBatteryFloorReported(bool reported);
+
     // This device's own P-256 keypair for encrypted-bucket key-wrapping (see
     // root CLAUDE.md's encrypted-buckets plan and device_app.h's
     // ensureSharingKeyPair()/unwrapBucketKey()). Generated once and never
@@ -156,6 +171,9 @@ private:
     String deviceSecret_;
     bool deviceRegistered_;
     uint32_t authFailureCount_;
+    bool batteryHold_;
+    uint8_t batteryReportRetries_;
+    bool batteryFloorReported_;
     uint32_t requestNonce_;
     String sharingPrivateKeyHex_;
     String sharingPublicKeyBase64_;

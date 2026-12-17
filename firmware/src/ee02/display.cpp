@@ -30,10 +30,10 @@ Spectra6Display::Spectra6Display()
 }
 
 bool Spectra6Display::begin() {
-    Serial.println("Spectra6: Initializing display...");
+    Serial.println("Spectra6: Preparing frame buffer...");
 
-    // Allocate frame buffer in PSRAM
-    if (psramFound()) {
+    // Allocate frame buffer in PSRAM (once - begin() may run more than once per boot)
+    if (buffer_ == nullptr && psramFound()) {
         buffer_ = (uint8_t*)ps_malloc(BUFFER_SIZE);
         if (buffer_) {
             Serial.printf("Spectra6: Buffer allocated in PSRAM (%d bytes)\n", BUFFER_SIZE);
@@ -54,6 +54,11 @@ bool Spectra6Display::begin() {
 
     // Clear buffer to white
     memset(buffer_, 0x11, BUFFER_SIZE);  // 0x11 = two white pixels
+    return true;
+}
+
+void Spectra6Display::powerUp() {
+    if (powered_) return;
 
     // Configure GPIO pins
     pinMode(PIN_CS_MASTER, OUTPUT);
@@ -72,15 +77,33 @@ bool Spectra6Display::begin() {
 
     pinMode(PIN_POWER, OUTPUT);
     digitalWrite(PIN_POWER, HIGH);  // Power on display
+    powered_ = true;
+    // Let the rail settle before reset. The panel used to be powered through
+    // the whole download before its (second) init; now this init is the only
+    // one, so give it a comfortable margin.
+    delay(100);
 
-    Serial.println("Spectra6: GPIO configured");
+    Serial.println("Spectra6: Panel powered");
+}
 
-    // Hardware reset and initialize
-    hardwareReset();
-    initializeDisplay();
-
-    Serial.println("Spectra6: Display initialized successfully");
-    return true;
+void Spectra6Display::powerDown() {
+    if (!powered_) return;
+    digitalWrite(PIN_POWER, LOW);
+    powered_ = false;
+    // Stop driving the panel's inputs: an output left HIGH into an unpowered
+    // panel back-feeds it through its input protection diodes. (PIN_POWER
+    // itself stays a LOW output; enterDeepSleep() latches it there.)
+    if (spiInitialized_) {
+        SPI.end();
+        spiInitialized_ = false;
+    }
+    pinMode(PIN_CS_MASTER, INPUT);
+    pinMode(PIN_CS_SLAVE, INPUT);
+    pinMode(PIN_DC, INPUT);
+    pinMode(PIN_RESET, INPUT);
+    pinMode(PIN_SPI_CLK, INPUT);
+    pinMode(PIN_SPI_MOSI, INPUT);
+    Serial.println("Spectra6: Panel power off");
 }
 
 void Spectra6Display::loadImageData(const uint8_t* data, size_t length) {
@@ -96,7 +119,8 @@ void Spectra6Display::refresh() {
     lastRefreshStatus_ = RefreshStatus::Unknown;
     uint32_t startTime = millis();
 
-    // Re-initialize display before transfer
+    // Power the panel only now, then reset + initialize it
+    powerUp();
     hardwareReset();
     initializeDisplay();
 
@@ -106,9 +130,11 @@ void Spectra6Display::refresh() {
     // Refresh the display
     refreshScreen();
 
-    // Power off and sleep
+    // Power off, sleep, and cut the rail (e-paper keeps the image unpowered)
     powerOff();
     displaySleep();
+    delay(20);
+    powerDown();
 
     Serial.printf("Spectra6: Refresh complete in %lu ms\n", millis() - startTime);
 }
@@ -119,7 +145,10 @@ void Spectra6Display::refresh() {
 // see display.h's class comment.
 
 void Spectra6Display::sleep() {
+    if (!powered_) return;
     displaySleep();
+    delay(20);
+    powerDown();
 }
 
 // ============================================================================

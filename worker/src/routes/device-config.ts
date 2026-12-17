@@ -1,7 +1,7 @@
 import type { Hono } from "hono";
 import { DEFAULT_DEVICE_KEY, type Env } from "../types";
 import { normalizeMac } from "../lib/mac";
-import { parseDisplayStatus } from "../lib/device-health";
+import { parseBatteryState, parseDisplayStatus } from "../lib/device-health";
 import { recordDeviceSeen, resolveDeviceKey } from "../lib/auth-device";
 import { verifyDeviceSignature } from "../lib/device-signature";
 import { RESPONSE_SIGNATURE_HEADER, signConfigResponse } from "../lib/response-signature";
@@ -9,7 +9,7 @@ import { resolveScheduleConfig } from "../lib/schedule";
 import { resolveFirmwareTarget } from "../lib/firmware-target";
 import { getBucketKeysForDevice } from "../lib/bucket-keys";
 import { isValidFirmwareVersion, isValidMac, isValidP256PublicKeyB64 } from "../lib/validate";
-import { recordBatterySample } from "../lib/battery-history";
+import { parseWakeTelemetry, recordBatterySample } from "../lib/battery-history";
 import { checkRateLimit, rateLimitedResponse, RATE_LIMITS } from "../lib/rate-limit";
 
 /**
@@ -61,6 +61,13 @@ export function registerDeviceConfigRoute(app: Hono<{ Bindings: Env }>) {
     // (device_app.h). Unsigned like X-Battery-Voltage: a forger can only cause a
     // spurious alert email. Anything else (or absent) is ignored, not stored.
     const reportedDisplayStatus = parseDisplayStatus(c.req.header("X-Display-Status"));
+    // ok | critical - critical means the frame is making its final refresh and
+    // will go quiet until charged (lib/device-health.ts). Unsigned: a forged
+    // `critical` can send a spurious email and hold back this frame's offline
+    // alerts, but only for CRITICAL_HOLD_MAX_SECONDS of silence.
+    const reportedBatteryState = parseBatteryState(c.req.header("X-Battery-State"));
+    // How long the frame's previous wake took (power telemetry, battery modal).
+    const wakeTelemetry = parseWakeTelemetry(c.req.header("X-Last-Wake-Ms"), c.req.header("X-Last-Refresh-Ms"));
     const ip = c.req.header("CF-Connecting-IP") ?? null;
 
     let deviceKey: string = DEFAULT_DEVICE_KEY;
@@ -90,7 +97,7 @@ export function registerDeviceConfigRoute(app: Hono<{ Bindings: Env }>) {
         // History is only kept for authenticated, registered devices (never for
         // an unregistered MAC) — see lib/battery-history.ts.
         if (!Number.isNaN(battery)) {
-          c.executionCtx.waitUntil(recordBatterySample(c.env, mac, battery, Math.floor(Date.now() / 1000)));
+          c.executionCtx.waitUntil(recordBatterySample(c.env, mac, battery, Math.floor(Date.now() / 1000), wakeTelemetry));
         }
       }
 
@@ -106,7 +113,8 @@ export function registerDeviceConfigRoute(app: Hono<{ Bindings: Env }>) {
           reportedFirmwareVersion,
           reportedBoard,
           reportedSharingPublicKey,
-          reportedDisplayStatus
+          reportedDisplayStatus,
+          reportedBatteryState
         )
       );
     }

@@ -16,6 +16,9 @@ static const char* KEY_TZ_OFFSET = "tz_offset";
 static const char* KEY_DEVICE_SECRET = "dev_secret";
 static const char* KEY_DEVICE_REGISTERED = "dev_reg";
 static const char* KEY_AUTH_FAILURES = "auth_fails";
+static const char* KEY_BATTERY_HOLD = "batt_hold";
+static const char* KEY_BATTERY_REPORT_RETRIES = "batt_retry";
+static const char* KEY_BATTERY_FLOOR_REPORTED = "batt_floor";
 static const char* KEY_REQUEST_NONCE = "req_nonce";
 static const char* KEY_SHARING_PRIV = "share_priv";
 static const char* KEY_SHARING_PUB = "share_pub";
@@ -34,6 +37,9 @@ ConfigManager::ConfigManager()
       deviceSecret_(""),
       deviceRegistered_(false),
       authFailureCount_(0),
+      batteryHold_(false),
+      batteryReportRetries_(0),
+      batteryFloorReported_(false),
       requestNonce_(0),
       sharingPrivateKeyHex_(""),
       sharingPublicKeyBase64_("") {
@@ -69,6 +75,9 @@ void ConfigManager::loadFromNVS() {
     deviceSecret_ = prefs_.getString(KEY_DEVICE_SECRET, "");
     deviceRegistered_ = prefs_.getBool(KEY_DEVICE_REGISTERED, false);
     authFailureCount_ = prefs_.getUInt(KEY_AUTH_FAILURES, 0);
+    batteryHold_ = prefs_.getBool(KEY_BATTERY_HOLD, false);
+    batteryReportRetries_ = prefs_.getUChar(KEY_BATTERY_REPORT_RETRIES, 0);
+    batteryFloorReported_ = prefs_.getBool(KEY_BATTERY_FLOOR_REPORTED, false);
     requestNonce_ = prefs_.getUInt(KEY_REQUEST_NONCE, 0);
     sharingPrivateKeyHex_ = prefs_.getString(KEY_SHARING_PRIV, "");
     sharingPublicKeyBase64_ = prefs_.getString(KEY_SHARING_PUB, "");
@@ -309,6 +318,43 @@ void ConfigManager::setDeviceRegistered(bool registered) {
     prefs_.putBool(KEY_DEVICE_REGISTERED, registered);
     prefs_.end();
     Serial.printf("ConfigManager: Device registered = %s\n", registered ? "true" : "false");
+}
+
+bool ConfigManager::getBatteryHold() {
+    return batteryHold_;
+}
+
+void ConfigManager::setBatteryHold(bool hold) {
+    if (hold == batteryHold_) return;
+    batteryHold_ = hold;
+    prefs_.begin(NVS_NAMESPACE, false);
+    prefs_.putBool(KEY_BATTERY_HOLD, hold);
+    prefs_.end();
+    Serial.printf("ConfigManager: Battery hold = %s\n", hold ? "true" : "false");
+}
+
+uint8_t ConfigManager::getBatteryReportRetries() {
+    return batteryReportRetries_;
+}
+
+void ConfigManager::setBatteryReportRetries(uint8_t retries) {
+    if (retries == batteryReportRetries_) return;
+    batteryReportRetries_ = retries;
+    prefs_.begin(NVS_NAMESPACE, false);
+    prefs_.putUChar(KEY_BATTERY_REPORT_RETRIES, retries);
+    prefs_.end();
+}
+
+bool ConfigManager::getBatteryFloorReported() {
+    return batteryFloorReported_;
+}
+
+void ConfigManager::setBatteryFloorReported(bool reported) {
+    if (reported == batteryFloorReported_) return;
+    batteryFloorReported_ = reported;
+    prefs_.begin(NVS_NAMESPACE, false);
+    prefs_.putBool(KEY_BATTERY_FLOOR_REPORTED, reported);
+    prefs_.end();
 }
 
 uint32_t ConfigManager::getConsecutiveAuthFailures() {

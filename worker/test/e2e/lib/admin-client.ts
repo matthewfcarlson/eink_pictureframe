@@ -103,6 +103,14 @@ export class AdminClient {
     return this.json(`/current?device=${encodeURIComponent(mac)}`, { method: "GET" });
   }
 
+  /** GET /admin/devices — the dashboard's device list, including `health`. */
+  async getDevices(): Promise<{ mac: string; last_battery_voltage: number | null; health: Record<string, unknown> }[]> {
+    return (await this.json<{ devices: { mac: string; last_battery_voltage: number | null; health: Record<string, unknown> }[] }>(
+      "/admin/devices",
+      { method: "GET" }
+    )).devices;
+  }
+
   /** Registers a device by mac with a caller-supplied sharing_public_key
    *  directly - a stand-in for a real device's first-boot self-report, used
    *  by tests that don't need the actual firmware/simulator (see

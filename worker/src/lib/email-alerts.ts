@@ -67,6 +67,7 @@ export function alertSubject(alerts: DeviceAlert[]): string {
     still_offline: `${name} is still offline`,
     back_online: `${name} is back online`,
     low_battery: `${name}'s battery is low`,
+    battery_critical: `${name}'s battery is almost empty`,
     battery_ok: `${name}'s battery is charged`,
     display_fault: `${name}'s display isn't responding`,
     still_display_fault: `${name}'s display is still not responding`,

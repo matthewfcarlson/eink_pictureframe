@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  parseBatteryState,
   LOW_BATTERY_RECOVER_VOLTAGE,
   LOW_BATTERY_VOLTAGE,
   MONTHLY_REMINDER_SECONDS,
@@ -145,7 +146,18 @@ describe("planDeviceAlerts", () => {
       nextReminderAt: null,
       displayAlertedAt: null,
       displayNextReminderAt: null,
+      batteryCriticalAlertedAt: null,
     });
+  });
+});
+
+describe("parseBatteryState", () => {
+  it("accepts only ok/critical", () => {
+    expect(parseBatteryState("ok")).toBe("ok");
+    expect(parseBatteryState("critical")).toBe("critical");
+    expect(parseBatteryState("CRITICAL")).toBeNull();
+    expect(parseBatteryState("")).toBeNull();
+    expect(parseBatteryState(undefined)).toBeNull();
   });
 });
 

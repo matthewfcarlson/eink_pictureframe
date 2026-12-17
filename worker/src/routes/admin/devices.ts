@@ -14,7 +14,13 @@ import { evaluateDeviceHealth, type DeviceHealth } from "../../lib/device-health
 
 /** snake_case like the rest of this API's JSON. */
 function toHealthJson(h: DeviceHealth) {
-  return { offline: h.offline, low_battery: h.lowBattery, display_fault: h.displayFault, offline_after: h.offlineAfter };
+  return {
+    offline: h.offline,
+    low_battery: h.lowBattery,
+    display_fault: h.displayFault,
+    battery_critical: h.batteryCritical,
+    offline_after: h.offlineAfter,
+  };
 }
 
 type DeviceHealthColumns = {
@@ -175,7 +181,7 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
       `SELECT mac, label, created_at, last_seen_at, last_seen_ip, last_battery_voltage, last_battery_at,
               running_firmware_version, board, sharing_public_key,
               alerts_muted, offline_alerted_at, low_battery_alerted_at,
-              display_status, display_alerted_at
+              display_status, display_alerted_at, battery_state
        FROM devices WHERE user_id = ?`
     )
       .bind(c.var.user.id)
@@ -234,6 +240,7 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
             lowBatteryAlertedAt: low_battery_alerted_at,
             displayStatus: row.display_status,
             displayAlertedAt: display_alerted_at,
+            batteryState: (row.battery_state as string | null) ?? null,
           },
           now
         )),

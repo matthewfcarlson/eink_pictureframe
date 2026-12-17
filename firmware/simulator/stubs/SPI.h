@@ -22,6 +22,7 @@ struct SPIClass {
     void begin(int /*sck*/ = -1, int /*miso*/ = -1, int /*mosi*/ = -1, int /*ss*/ = -1) {}
     void beginTransaction(SPISettings) {}
     void endTransaction() {}
+    void end() {}
     uint8_t transfer(uint8_t data) { return data; }
     void transferBytes(const uint8_t *, uint8_t *, size_t) {}
 };

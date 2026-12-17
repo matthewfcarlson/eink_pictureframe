@@ -99,7 +99,24 @@ Dual UC8179 controllers, master/slave, sharing CLK/MOSI:
 | Battery ADC | 1 (A0) | via voltage divider |
 | ADC Enable | 6 (A5) | HIGH to enable divider, LOW to save power |
 
-Buttons are GPIO2/3/5 (not GPIO1, despite earlier assumptions). Frame buffer:
+Buttons are GPIO2/3/5 (not GPIO1, despite earlier assumptions). Power: the
+panel rail (GPIO43) is switched on only inside `refresh()` (`powerUp()`), and
+cut with the control pins released to inputs right after (`powerDown()`), so
+it's off through WiFi and the download; `begin()` only allocates the buffer.
+`enterDeepSleep()` latches GPIO43 and the divider enable (GPIO6) LOW with
+`gpio_hold_en` + `gpio_deep_sleep_hold_en` - without that a sleeping pad
+floats - and every board's `setup()` calls `releaseSleepHolds()` before
+touching them (a held pad ignores writes; forget it and the panel never
+powers). `gpio_deep_sleep_hold_en` holds *every* digital pad, so with the
+rail cut `enterDeepSleep()` also releases the panel's CS/DC/RESET/SPI pins to
+inputs (a line held HIGH into an unpowered panel back-feeds it). Field battery
+history showed sleep using ~half the battery before this; unconfirmed on a
+meter. `/device_config` and `/image_packed` share one `HTTPClient` + TLS
+client (`sharedHttpClient()`/`sharedSecureClient()`) so keep-alive can reuse
+the connection - both must be long-lived because `~HTTPClient()` stop()s its
+client; whether Cloudflare actually keeps it open is unverified on hardware
+(check the serial log for "reusing connection" at debug level). Crash reports
+and OTA close it first (EE04 can't afford two TLS sessions). Frame buffer:
 4 bits/pixel (2px/byte), 960,000 bytes total; transposed during transfer
 (buffer columns -> output rows). Battery scaling factor 7.16 (from EE04
 reference); typical LiPo range 3.0V (empty) - 4.2V (full); above 4.2V means
@@ -575,6 +592,56 @@ The header is unsigned like `X-Battery-Voltage`, so a forger can at worst
 trigger a spurious email. Firmware older than this change never sends it.
 **Deploy note:** run `npm run db:migrate:remote` *before* pushing — Workers
 Builds doesn't apply migrations, and the new columns are read by the hourly check.
+
+**Critical battery** (`0034_battery_critical.sql`; firmware
+`lib/common/battery_guard.h`, `battery_icon.h`): a refresh on an empty LiPo
+browns the ESP32 out mid-refresh and leaves a mostly black panel, and the
+brownout reboot used to refetch and refresh again (a field EE02 did it three
+times in two minutes, 2.92V -> 2.78V). Now the boot ADC reading (taken before
+WiFi or the panel) plus `esp_reset_reason()` decide each wake: at <= 3.25V
+resting the frame latches a hold in NVS *first*, checks in with
+`X-Battery-State: critical`, downloads one more image (no `known_hash`, so no
+304), draws a small battery icon in the top-right corner after the GCM tag
+verifies, refreshes, and from then on wakes hourly for an ADC read only (no
+WiFi, no panel; e-paper holds the picture unpowered) until it reads >= 3.7V,
+when it clears the latch and fetches a fresh image; a reading above 5V
+(external power, which `readBatteryVoltage()` otherwise reports as "no
+reading") also resumes, and entering config mode clears the hold by hand
+(`clearBatteryHold`). Below 3.10V, or after a brownout reset at <= 3.40V, it
+checks in but never touches the panel; a brownout on a better cell (3.40-3.70V)
+only skips that wake's refresh, no latch. Hold wakes are taken back off
+`OtaHealth`'s unconfirmed-boot count (`uncountBoot()`), so they can't trigger an
+update rollback. If the
+latching wake can't reach the server, or its final download fails, up to 3
+hold wakes retry (NVS `batt_retry`, cleared only once the icon refresh
+succeeds; the refresh only if still >= 3.10V and not after a brownout). OTA waits for >= 3.5V. WiFi is switched off before every refresh
+(nothing after the download needs it; lower peak draw). Worker:
+`X-Battery-State` (`ok|critical`, unsigned) lands in `devices.battery_state`,
+overwritten by *every* `/device_config` (absent = NULL), so `critical` can't
+outlive the silence it explains (e.g. after a rollback to older firmware);
+`battery_critical` alerts once per episode (`battery_critical_alerted_at`,
+cleared in `recordDeviceSeen` by any non-critical check-in), counts as low
+battery whatever the voltage (a brownout can report critical at 3.6V) so
+charging sends exactly one `battery_ok`, and suppresses offline
+alerts/reminders while `critical` (that silence is deliberate; no weekly
+"still offline" nags for an uncharged frame) - but only while the last
+reading is >= 3.1V (`CRITICAL_HOLD_FLOOR_VOLTAGE`, = firmware's
+`BATTERY_NO_REFRESH_VOLTAGE`). Below that the frame is reported like any other:
+low battery, then offline after 24h of silence. A frame holding since above
+3.1V checks in once more (no panel; NVS `batt_floor`, set before the attempt,
+with the same 3-retry budget) when its hourly reading first drops below 3.1V,
+so the Worker sees it. Either way the suppression lasts at most 14 days of
+silence (`CRITICAL_HOLD_MAX_SECONDS`): the floor report can fail, and the
+header is unsigned, so a forged `critical` can't hide a dead frame forever. `/admin` shows "battery empty"
+instead of "overdue". The e2e suite covers it (`SIM_ADC_RAW` fakes the ADC in
+the simulator). Same deploy note: migrate before pushing.
+
+**Wake telemetry**: `/device_config` carries `X-Last-Wake-Ms` /
+`X-Last-Refresh-Ms` for the *previous* wake (RTC memory, guarded by a magic
+number since a brownout/power-on leaves it garbage); stored as `w`/`r` in the
+battery sample's KV metadata and averaged in the battery modal. Use it before
+optimising further (image caching, CPU clock, static IP were all deferred
+until there's data).
 
 **Battery history** (`lib/battery-history.ts`): the `/admin` Battery cell opens a
 modal charting battery % over 7/30/90/365 days plus image refreshes per day

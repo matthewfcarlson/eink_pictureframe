@@ -39,7 +39,11 @@ struct WiFiClient {
 
 class HTTPClient {
 public:
-    bool begin(const char *url)                    { url_ = url; return true; }
+    // Starts a fresh request: device_app.h reuses one HTTPClient for
+    // /device_config and /image_packed (sharedHttpClient()), so headers from
+    // the previous request must not carry over - same as the real core,
+    // whose begin() clears them.
+    bool begin(const char *url)                    { url_ = url; requestHeaders_.clear(); return true; }
     bool begin(WiFiClientSecure &, const char *url) { return begin(url); }
     bool begin(const String &url)                    { return begin(url.c_str()); }
     bool begin(WiFiClientSecure &c, const String &url) { return begin(c, url.c_str()); }

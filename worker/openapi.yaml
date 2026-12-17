@@ -221,6 +221,10 @@ components:
           properties:
             offline: { type: boolean }
             low_battery: { type: boolean }
+            display_fault: { type: boolean }
+            battery_critical:
+              type: boolean
+              description: The frame reported a critical battery and went quiet on purpose (not flagged offline).
             offline_after: { type: integer, nullable: true }
         bucket_ids:
           type: array
@@ -1417,7 +1421,8 @@ paths:
         `json` bodies are `{type, sent_at, text, alerts: [{kind, device: {mac,
         label}, last_seen_at, battery_voltage}]}` with `kind` one of offline,
         still_offline (weekly reminder for the first 30 days offline, then
-        about monthly), back_online, low_battery, battery_ok; signed via `X-Eink-Timestamp` and
+        about monthly), back_online, low_battery, battery_critical, battery_ok,
+        display_fault, still_display_fault, display_ok; signed via `X-Eink-Timestamp` and
         `X-Eink-Signature: sha256=<hex HMAC-SHA256(signing_secret,
         timestamp + "." + raw body)>`. `slack`/`discord` send `{text}`/`{content}`,
         `ntfy` a plain-text body. `signing_secret` is only ever returned here.
@@ -1821,6 +1826,31 @@ paths:
             firmware, nothing recorded yet) leaves the stored status alone;
             absence never counts as recovery. Unknown values are ignored.
           schema: { type: string, enum: [ok, no_busy, timeout] }
+        - name: X-Battery-State
+          in: header
+          description: >
+            `critical` on the wake where the frame makes its final refresh (its
+            image gets a small battery icon) and then stops checking in until
+            it is charged; `ok` on every other wake with a battery reading.
+            Drives the `battery_critical` alert and keeps the silence that
+            follows from also alerting as offline - only while
+            X-Battery-Voltage is >= 3.1V and for at most 14 days of silence;
+            otherwise the frame is treated as plain low battery and alerts
+            offline after 24h like any other. Unsigned. Every check-in
+            overwrites the stored state; absent or unknown values store none,
+            ending a critical episode.
+          schema: { type: string, enum: [ok, critical] }
+        - name: X-Last-Wake-Ms
+          in: header
+          description: >
+            How long the frame's previous wake lasted, app start to deep sleep
+            (ms). Stored with the battery sample for /admin's battery history.
+            Only kept together with a sane X-Last-Refresh-Ms.
+          schema: { type: integer }
+        - name: X-Last-Refresh-Ms
+          in: header
+          description: Time the previous wake spent refreshing the panel (ms; 0 = no refresh).
+          schema: { type: integer }
         - name: X-Firmware-Version
           in: header
           schema: { type: string }
