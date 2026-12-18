@@ -703,9 +703,15 @@ Reminders, recoveries, and battery alerts are never held.
 ## OTA Firmware Updates
 
 Channel-based (`stable`/`beta`), not admin-picked versions
-(`firmware_targets.channel`, `worker/src/lib/firmware-target.ts`). `beta`
-currently resolves to nothing. `stable` always resolves to the newest
-cataloged release for that device's board (devices self-report board via
+(`firmware_targets.channel`, `worker/src/lib/firmware-target.ts`). CI publishes
+every tag as a GitHub **pre-release**; the sync (`pickReleasesToSync`) catalogs
+the newest full release and any newer pre-release, recording which it is in
+`firmware_releases.prerelease` (`0035`). `beta` resolves to the newest release
+including pre-releases (so it never trails `stable`); `stable` only sees full
+releases. **Promote** a release by un-marking it on GitHub
+(`gh release edit vX.Y.Z --prerelease=false --latest`) and syncing: same row,
+binary and signature, the flag just flips. `stable` resolves to the newest
+cataloged full release for that device's board (devices self-report board via
 `X-Device-Board`; `firmware_releases` is keyed by `(board, version)`). No
 channel set = never touched. Claiming a new device (`POST /admin/devices`,
 from `/provision` or the `/admin` QR-claim modal) sets it to `stable` unless
@@ -715,7 +721,7 @@ target any account could set for every device — removed as a cross-tenant
 risk (2026-07-13 privacy review).
 
 **Flow:** bump `FIRMWARE_VERSION` in `lib/common/version.h` (one version for
-every board) -> commit -> `git tag vX.Y.Z` -> push. CI
+every board) -> commit -> `git tag vX.Y.Z` -> push (Workers Builds deploys the Worker; run any new migration first). CI
 (`.github/workflows/release-firmware.yml`) builds every product-firmware
 environment and attaches board-specific assets (`firmware-ee02-13in3.bin`,
 `firmware-ee04-7in3.bin`, never `ee04-7in3-bringup`) to the GitHub release.
@@ -753,9 +759,9 @@ Frames running < 0.5.5 predate verification and install whatever they're
 offered, so the first signed release must go out *with* a Worker that has the
 signature; unsigned legacy rows are simply never offered.
 
-**Tradeoff:** no way to pin a device to a known-good version or stage a
-rollout — every `stable` device on a board moves together as soon as a
-release is cataloged.
+**Tradeoff:** no way to pin a device to a known-good version; the only staging
+is beta-then-promote — every `stable` device on a board moves together once a
+release is promoted.
 
 **Safety net** (`lib/common/ota_health.*`, uses the ESP32 Arduino core's
 default bootloader-rollback + coredump-to-flash support):

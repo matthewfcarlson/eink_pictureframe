@@ -254,7 +254,7 @@ export function renderAdminPage(): string {
           <label>Channel</label>
           <select id="firmware-channel-select">
             <option value="stable">stable</option>
-            <option value="beta">beta (no-op for now)</option>
+            <option value="beta">beta (pre-releases too)</option>
           </select>
         </div>
         <button id="firmware-target-save-btn">Set channel</button>

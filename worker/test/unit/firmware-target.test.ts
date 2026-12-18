@@ -63,11 +63,6 @@ describe("resolveFirmwareTarget", () => {
     expect(await resolveFirmwareTarget(env, "unset-device", "ee02-13in3")).toBeNull();
   });
 
-  it("returns null on the beta channel (no beta pipeline exists yet)", async () => {
-    const env = fakeEnv({ channel: "beta", releases: { "ee02-13in3": { version: "1.0.0", sha256: "aaa" } } });
-    expect(await resolveFirmwareTarget(env, "beta-device", "ee02-13in3")).toBeNull();
-  });
-
   it("returns null when stable but no release has been cataloged yet for this board", async () => {
     const env = fakeEnv({ channel: "stable", releases: {} });
     expect(await resolveFirmwareTarget(env, "dev-1", "ee02-13in3")).toBeNull();

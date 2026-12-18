@@ -2,7 +2,8 @@ import type { Hono } from "hono";
 import type { Env } from "../../types";
 import { requireAdmin } from "../../lib/admin-middleware";
 import {
-  fetchLatestGitHubRelease,
+  fetchRecentGitHubReleases,
+  pickReleasesToSync,
   resolveBoardAsset,
   downloadFirmwareAsset,
   downloadFirmwareSignature,
@@ -39,10 +40,19 @@ async function syncBoardRelease(
   const latest = resolveBoardAsset(release, board);
   if (!latest) return null;
 
-  const existing = await env.DB.prepare("SELECT version FROM firmware_releases WHERE board = ? AND version = ?")
+  const existing = await env.DB.prepare("SELECT prerelease FROM firmware_releases WHERE board = ? AND version = ?")
     .bind(board, latest.version)
-    .first();
-  if (existing) return { version: latest.version, isNew: false };
+    .first<{ prerelease: number }>();
+  if (existing) {
+    // Promoted (or demoted) on GitHub since we cataloged it: same binary and
+    // signature, so only the channel it's offered on changes.
+    if ((existing.prerelease === 1) !== latest.prerelease) {
+      await env.DB.prepare("UPDATE firmware_releases SET prerelease = ? WHERE board = ? AND version = ?")
+        .bind(latest.prerelease ? 1 : 0, board, latest.version)
+        .run();
+    }
+    return { version: latest.version, isNew: false };
+  }
 
   // A frame only installs a release signed with the maintainer's OTA key
   // (firmware/tools/fw_sign.mjs, signed in CI), so a release with no signature
@@ -60,30 +70,42 @@ async function syncBoardRelease(
 
   await putFirmwareBinary(env, board, latest.version, bytes);
   await env.DB.prepare(
-    `INSERT INTO firmware_releases (board, version, tag, sha256, size_bytes, source_url, created_at, signature)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO firmware_releases (board, version, tag, sha256, size_bytes, source_url, created_at, signature, prerelease)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(board, latest.version, latest.tag, sha256, bytes.byteLength, latest.downloadUrl, Math.floor(Date.now() / 1000), signature)
+    .bind(
+      board,
+      latest.version,
+      latest.tag,
+      sha256,
+      bytes.byteLength,
+      latest.downloadUrl,
+      Math.floor(Date.now() / 1000),
+      signature,
+      latest.prerelease ? 1 : 0
+    )
     .run();
 
   return { version: latest.version, isNew: true };
 }
 
 /**
- * Syncs every known board's asset from the latest GitHub release. Shared
- * between the manual /admin/firmware/sync route and index.ts's scheduled()
- * cron handler, so "let Cloudflare pick up new releases" works without a
- * click. A board with no asset in this release is skipped, not a failure for
- * the others — see syncBoardRelease. Fetches the release once and reuses it
- * across every board, rather than one GitHub API call per board.
+ * Syncs every known board's asset from the newest GitHub release, plus the
+ * newest pre-release if it's newer (the 'beta' channel). Shared between the
+ * manual /admin/firmware/sync route and index.ts's scheduled() cron handler,
+ * so "let Cloudflare pick up new releases" works without a click. A board with
+ * no asset in a release is skipped, not a failure for the others — see
+ * syncBoardRelease. Fetches the release list once and reuses it across every
+ * board. Results are keyed by board, with beta ones as "<board> (beta)".
  */
 export async function syncLatestFirmwareRelease(
   env: Env
 ): Promise<Record<string, { version: string; isNew: boolean } | null>> {
-  const release = await fetchLatestGitHubRelease(env);
+  const { stable, beta } = pickReleasesToSync(await fetchRecentGitHubReleases(env));
   const results: Record<string, { version: string; isNew: boolean } | null> = {};
   for (const board of KNOWN_BOARDS) {
-    results[board] = await syncBoardRelease(env, board, release);
+    results[board] = stable ? await syncBoardRelease(env, board, stable) : null;
+    if (beta) results[`${board} (beta)`] = await syncBoardRelease(env, board, beta);
   }
   return results;
 }
@@ -100,7 +122,7 @@ export function registerAdminFirmwareRoutes(app: Hono<{ Bindings: Env }>) {
 
   app.get("/admin/firmware/releases", requireAdmin, async (c) => {
     const rows = await c.env.DB.prepare(
-      "SELECT board, version, tag, sha256, size_bytes, created_at FROM firmware_releases ORDER BY created_at DESC"
+      "SELECT board, version, tag, sha256, size_bytes, created_at, prerelease FROM firmware_releases ORDER BY created_at DESC"
     ).all();
     return c.json({ releases: rows.results });
   });

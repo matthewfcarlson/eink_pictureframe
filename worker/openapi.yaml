@@ -1360,9 +1360,10 @@ paths:
       summary: Set the firmware channel for a device MAC
       description: >-
         No admin-picked exact version — just a channel choice. 'stable'
-        always resolves to the newest cataloged release for whatever board
-        the device reports on each request; 'beta' currently resolves to
-        nothing (no beta pipeline exists yet), same as no channel set.
+        always resolves to the newest cataloged full release for whatever
+        board the device reports on each request; 'beta' to the newest
+        including GitHub pre-releases (CI publishes every tag as one;
+        un-marking it on GitHub promotes it to stable on the next sync).
       parameters:
         - $ref: '#/components/parameters/TargetPath'
       requestBody:

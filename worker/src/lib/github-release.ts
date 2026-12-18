@@ -25,11 +25,15 @@ interface GitHubAsset {
 export interface GitHubRelease {
   tag_name: string;
   assets: GitHubAsset[];
+  /** Published as a pre-release: cataloged for the 'beta' channel only. */
+  prerelease?: boolean;
+  draft?: boolean;
 }
 
 export interface LatestFirmwareRelease {
   version: string; // tag_name with a leading 'v' stripped
   tag: string;
+  prerelease: boolean;
   downloadUrl: string;
   size: number;
   /** URL of the detached OTA signature asset (`<binary asset name>.sig`), or
@@ -48,16 +52,32 @@ function githubHeaders(env: Env): HeadersInit {
   return headers;
 }
 
-/** One GET to GitHub's releases/latest — call once per sync and reuse across
- *  every board via resolveBoardAsset, rather than re-fetching per board. */
-export async function fetchLatestGitHubRelease(env: Env): Promise<GitHubRelease> {
-  const res = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/releases/latest`, {
+/** One GET to GitHub's release list (newest first, pre-releases included,
+ *  unlike releases/latest) — call once per sync and reuse across every board via
+ *  pickReleasesToSync + resolveBoardAsset, rather than re-fetching per board. */
+export async function fetchRecentGitHubReleases(env: Env): Promise<GitHubRelease[]> {
+  const res = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/releases?per_page=20`, {
     headers: githubHeaders(env),
   });
   if (!res.ok) {
-    throw new Error(`GitHub releases/latest failed: ${res.status} ${await res.text()}`);
+    throw new Error(`GitHub releases list failed: ${res.status} ${await res.text()}`);
   }
-  return (await res.json()) as GitHubRelease;
+  return (await res.json()) as GitHubRelease[];
+}
+
+/**
+ * What a sync catalogs out of GitHub's newest-first release list: the newest
+ * full release (the 'stable' channel) and, if there's a pre-release newer than
+ * it, that too (the 'beta' channel). Drafts are never public, so never synced.
+ */
+export function pickReleasesToSync(releases: GitHubRelease[]): { stable: GitHubRelease | null; beta: GitHubRelease | null } {
+  const published = releases.filter((r) => !r.draft);
+  const stableIndex = published.findIndex((r) => !r.prerelease);
+  const betaIndex = published.findIndex((r) => r.prerelease);
+  return {
+    stable: published[stableIndex] ?? null,
+    beta: stableIndex < 0 || betaIndex < stableIndex ? (published[betaIndex] ?? null) : null,
+  };
 }
 
 /**
@@ -77,6 +97,7 @@ export function resolveBoardAsset(release: GitHubRelease, board: string): Latest
   return {
     version: release.tag_name.replace(/^v/, ""),
     tag: release.tag_name,
+    prerelease: release.prerelease === true,
     downloadUrl: asset.browser_download_url,
     size: asset.size,
     signatureUrl: release.assets.find((a) => a.name === `${assetName}.sig`)?.browser_download_url ?? null,

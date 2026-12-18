@@ -13,6 +13,7 @@ describe("resolveBoardAsset", () => {
     expect(resolveBoardAsset(rel, "ee02-13in3")).toEqual({
       version: "1.2.3",
       tag: "v1.2.3",
+      prerelease: false,
       downloadUrl: "https://example/ee02.bin",
       size: 123,
       signatureUrl: null, // no .sig asset: uncatalogable, see syncBoardRelease

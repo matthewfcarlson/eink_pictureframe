@@ -17,6 +17,6 @@ export async function getFirmwareBinary(env: Env, board: string, version: string
 /** Full 64-hex-char digest — unlike dither.ts's computeHash16, the firmware needs
  *  the whole SHA-256 to verify the OTA download before it commits to booting it. */
 export async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const digest = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }

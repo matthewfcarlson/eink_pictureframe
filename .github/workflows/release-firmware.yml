@@ -4,8 +4,12 @@ name: Release firmware
 # firmware/lib/common/version.h — shared by both boards, with a leading 'v')
 # to build and publish a GitHub release. The eink-worker Cloudflare Worker
 # picks releases up from here — see worker/src/lib/github-release.ts and
-# CLAUDE.md's OTA section. It only catalogs the release; rollout to devices is
-# a separate, explicit admin action.
+# CLAUDE.md's OTA section.
+#
+# Every release is published as a GitHub *pre-release*: the Worker offers it
+# only to frames on the 'beta' channel. Promote it to every 'stable' frame by
+# un-marking it on GitHub (`gh release edit vX.Y.Z --prerelease=false
+# --latest`), then "Sync from GitHub" in /admin (or wait for the 6h cron).
 #
 # Builds both product-firmware environments (ee02-13in3, ee04-7in3) and
 # uploads each as a distinctly-named asset (firmware-<board>.bin) on the same
@@ -83,3 +87,4 @@ jobs:
             firmware-ee02-7in09.bin.sig
             firmware-133c02-7in09.bin.sig
           generate_release_notes: true
+          prerelease: true

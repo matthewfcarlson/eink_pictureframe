@@ -437,12 +437,15 @@ section for the full flow; the short version:
    each device is set to either the `stable` channel (always tracks whatever
    was most recently synced for its own board — resolved from its
    self-reported `X-Device-Board`, so a device can't end up on the wrong
-   board's binary) or `beta` (a no-op for now; no beta pipeline exists yet).
+   board's binary) or `beta`. CI publishes every tag as a GitHub
+   pre-release, which only `beta` devices are offered; once it's proven on
+   them, promote it with `gh release edit vX.Y.Z --prerelease=false --latest`
+   and sync again, and every `stable` device gets it.
 5. Set a device's channel — there's no shared "every device" target, so each
    MAC is opted in individually, and clearing a device's channel leaves it on
    whatever it's already running. Note that unlike picking exact versions,
-   every `stable` device on a board moves to a newly-synced release together
-   — there's no staged/one-at-a-time rollout anymore, and a bad release isn't
+   every `stable` device on a board moves to a newly-promoted release together
+   — beta-then-promote is the only staging, and a bad release isn't
    automatically rolled back if it boots but misbehaves (see CLAUDE.md's
    "Safety model" for what *is* covered).
 

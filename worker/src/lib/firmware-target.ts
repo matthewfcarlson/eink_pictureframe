@@ -37,13 +37,15 @@ export async function invalidateFirmwareTargetCache(env: Env, target: string): P
 /** The newest cataloged release for a board — "stable" always means whatever
  *  the worker has most recently synced from GitHub for that board, not a
  *  pinned version (see routes/admin/firmware.ts's syncLatestFirmwareRelease). */
-async function resolveLatestRelease(env: Env, board: string): Promise<ResolvedFirmware | null> {
+async function resolveLatestRelease(env: Env, board: string, includePrereleases: boolean): Promise<ResolvedFirmware | null> {
   const row = await env.DB.prepare(
     // Only signed releases (signature IS NOT NULL): one cataloged before signing
     // existed can't be installed by a frame that verifies, so it isn't offered.
-    "SELECT version, sha256, signature FROM firmware_releases WHERE board = ? AND signature IS NOT NULL ORDER BY created_at DESC LIMIT 1"
+    // Pre-releases only for 'beta' (?2 = 1); a beta frame also gets a full
+    // release newer than any pre-release, so it never falls behind stable.
+    "SELECT version, sha256, signature FROM firmware_releases WHERE board = ?1 AND signature IS NOT NULL AND (prerelease = 0 OR ?2 = 1) ORDER BY created_at DESC LIMIT 1"
   )
-    .bind(board)
+    .bind(board, includePrereleases ? 1 : 0)
     .first<{ version: string; sha256: string; signature: string }>();
   return row ?? null;
 }
@@ -53,8 +55,9 @@ async function resolveLatestRelease(env: Env, board: string): Promise<ResolvedFi
  * request — see routes/device-config.ts) should be running, or null if
  * nothing should change. No admin-picked exact version anymore — just a
  * two-value channel choice (migrations/0014):
- *   - 'stable' → the newest release cataloged for this device's board.
- *   - 'beta'   → nothing yet (no beta pipeline exists) — same as unset.
+ *   - 'stable' → the newest full release cataloged for this device's board.
+ *   - 'beta'   → the newest release including GitHub pre-releases (CI
+ *                publishes every tag as one; un-marking it promotes it).
  *   - unset    → nothing, same as today's "no target set" behavior.
  * Deliberately no shared 'default'/'global' fallback tier (see
  * lib/schedule.ts's resolveScheduleConfig for the matching rationale) — a bad
@@ -65,8 +68,8 @@ async function resolveLatestRelease(env: Env, board: string): Promise<ResolvedFi
  */
 export async function resolveFirmwareTarget(env: Env, deviceKey: string, board: string): Promise<ResolvedFirmware | null> {
   const channel = await getFirmwareChannel(env, deviceKey);
-  if (channel !== "stable") return null; // 'beta' and unset both resolve to nothing for now
-  return resolveLatestRelease(env, board);
+  if (channel !== "stable" && channel !== "beta") return null;
+  return resolveLatestRelease(env, board, channel === "beta");
 }
 
 /** Set (or, with null, clear) `target`'s OTA channel and drop its cached
