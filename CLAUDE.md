@@ -625,8 +625,10 @@ outlive the silence it explains (e.g. after a rollback to older firmware);
 cleared in `recordDeviceSeen` by any non-critical check-in), counts as low
 battery whatever the voltage (a brownout can report critical at 3.6V) so
 charging sends exactly one `battery_ok`, and suppresses offline
-alerts/reminders while `critical` (that silence is deliberate; no weekly
-"still offline" nags for an uncharged frame) - but only while the last
+alerts/reminders while `critical` (that silence is deliberate); instead
+`still_battery_critical` reminds weekly that it's waiting to be charged (shares
+`next_reminder_at`, unused by offline reminders then; no schedule = a week
+after the critical alert) - but only while the last
 reading is >= 3.1V (`CRITICAL_HOLD_FLOOR_VOLTAGE`, = firmware's
 `BATTERY_NO_REFRESH_VOLTAGE`). Below that the frame is reported like any other:
 low battery, then offline after 24h of silence. A frame holding since above

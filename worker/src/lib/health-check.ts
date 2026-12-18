@@ -2,6 +2,7 @@ import type { Env } from "../types";
 import {
   CRITICAL_HOLD_FLOOR_VOLTAGE,
   CRITICAL_HOLD_MAX_SECONDS,
+  WEEKLY_REMINDER_SECONDS,
   LOW_BATTERY_RECOVER_VOLTAGE,
   LOW_BATTERY_VOLTAGE,
   DISPLAY_FAULT_STATUSES,
@@ -121,6 +122,9 @@ export async function selectAlertCandidates(
        OR (last_seen_at >= ?1 AND offline_alerted_at IS NOT NULL)
        -- battery critical (the frame's own report), not alerted yet
        OR (${critical} AND battery_critical_alerted_at IS NULL)
+       -- ...and its weekly "still waiting to be charged" reminder
+       OR (${critical} AND battery_critical_alerted_at IS NOT NULL AND offline_alerted_at IS NULL
+           AND COALESCE(next_reminder_at, battery_critical_alerted_at + ?9) <= ?2)
        -- battery went low (a critical report counts as low at any voltage)
        OR (low_battery_alerted_at IS NULL
            AND ((last_battery_voltage > 0 AND last_battery_voltage < ?3) OR ${critical}))
@@ -146,7 +150,8 @@ export async function selectAlertCandidates(
       suppressSince,
       opts.limit ?? MAX_DEVICES_PER_RUN,
       CRITICAL_HOLD_FLOOR_VOLTAGE,
-      now - CRITICAL_HOLD_MAX_SECONDS
+      now - CRITICAL_HOLD_MAX_SECONDS,
+      WEEKLY_REMINDER_SECONDS
     )
     .all<DeviceRow>();
   return rows.results;

@@ -155,6 +155,7 @@ export type AlertKind =
   | "low_battery"
   | "battery_ok"
   | "battery_critical"
+  | "still_battery_critical"
   | "display_fault"
   | "still_display_fault"
   | "display_ok";
@@ -240,6 +241,19 @@ export function planDeviceAlerts(d: DeviceHealthInput, now: number, opts: PlanOp
     alerts.push({ kind: "battery_critical", ...base });
     batteryCriticalAlertedAt = now;
     lowBatteryAlertedAt ??= now;
+    nextReminderAt = now + WEEKLY_REMINDER_SECONDS;
+  } else if (
+    health.batteryCritical &&
+    offlineAlertedAt == null && // next_reminder_at belongs to the offline alert while one is open
+    (nextReminderAt ?? batteryCriticalAlertedAt! + WEEKLY_REMINDER_SECONDS) <= now
+  ) {
+    // Weekly "still waiting to be charged" nudges. next_reminder_at is free
+    // for this: offline reminders never run while batteryCritical holds. Once
+    // the hold stops counting (below 3.1V, or CRITICAL_HOLD_MAX_SECONDS of
+    // silence) the offline alert and its own reminders take over. No schedule
+    // yet (alerted before reminders existed) counts a week from the alert.
+    alerts.push({ kind: "still_battery_critical", ...base });
+    nextReminderAt = now + WEEKLY_REMINDER_SECONDS;
   }
   // No recovery message of its own: the frame resumes at the same 3.7V that
   // ends low_battery, so battery_ok carries the good news, and the `ok` report

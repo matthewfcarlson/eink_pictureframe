@@ -365,8 +365,14 @@ describe("critical battery alerts", () => {
     expect(await kinds()).toEqual(["battery_critical"]);
     expect(state(db)).toEqual({ battery_critical_alerted_at: NOW, low_battery_alerted_at: NOW, offline_alerted_at: null });
 
-    // The frame stops checking in on purpose: up to two weeks of silence send nothing.
-    for (const day of [1, 2, 8, 13]) {
+    // The frame stops checking in on purpose: no offline alert, just a weekly
+    // "still waiting to be charged" reminder.
+    for (const day of [1, 2, 6]) {
+      expect((await runDeviceHealthCheck(env, NOW + day * DAY)).candidates).toBe(0);
+    }
+    expect((await runDeviceHealthCheck(env, NOW + 7 * DAY)).alerts).toBe(1);
+    expect(await kinds()).toEqual(["still_battery_critical"]);
+    for (const day of [8, 13]) {
       expect((await runDeviceHealthCheck(env, NOW + day * DAY)).candidates).toBe(0);
     }
 
@@ -419,10 +425,21 @@ describe("critical battery alerts", () => {
 
   it("stops treating the silence as deliberate after two weeks: then it's offline", async () => {
     const { env, db } = makeEnv();
-    seed(db, [dev({ volts: 3.2, batteryState: "critical", batteryCriticalAlertedAt: NOW - 600, lowAlertedAt: NOW - 600 })], ["u1"]);
+    seed(db, [dev({ volts: 3.2, batteryState: "critical", batteryCriticalAlertedAt: NOW - 600, lowAlertedAt: NOW - 600,
+      nextReminderAt: NOW + 15 * DAY })], ["u1"]);
     expect((await runDeviceHealthCheck(env, NOW + 14 * DAY - 600)).candidates).toBe(0);
     expect((await runDeviceHealthCheck(env, NOW + 14 * DAY)).alerts).toBe(1);
     expect(await kinds()).toEqual(["offline"]);
+  });
+
+  it("reminds weekly while a frame waits to be charged, counting from the alert when no schedule exists", () => {
+    const base = { mac: "m", label: null, lastSeenAt: NOW - 8 * DAY, batteryVoltage: 3.2, offlineAlertedAt: null,
+      lowBatteryAlertedAt: NOW - 8 * DAY, batteryState: "critical", batteryCriticalAlertedAt: NOW - 8 * DAY };
+    const due = planDeviceAlerts({ ...base, nextReminderAt: null }, NOW);
+    expect(due.alerts.map((a) => a.kind)).toEqual(["still_battery_critical"]);
+    expect(due.nextReminderAt).toBe(NOW + 7 * DAY);
+    expect(planDeviceAlerts({ ...base, nextReminderAt: NOW + DAY }, NOW).alerts).toEqual([]);
+    expect(planDeviceAlerts({ ...base, batteryCriticalAlertedAt: NOW - 6 * DAY, nextReminderAt: null }, NOW).alerts).toEqual([]);
   });
 
   it("does not report a still-offline critical frame as back online", () => {

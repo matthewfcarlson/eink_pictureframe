@@ -1422,7 +1422,9 @@ paths:
         `json` bodies are `{type, sent_at, text, alerts: [{kind, device: {mac,
         label}, last_seen_at, battery_voltage}]}` with `kind` one of offline,
         still_offline (weekly reminder for the first 30 days offline, then
-        about monthly), back_online, low_battery, battery_critical, battery_ok,
+        about monthly), back_online, low_battery, battery_critical,
+        still_battery_critical (weekly while a frame waits to be charged),
+        battery_ok,
         display_fault, still_display_fault, display_ok; signed via `X-Eink-Timestamp` and
         `X-Eink-Signature: sha256=<hex HMAC-SHA256(signing_secret,
         timestamp + "." + raw body)>`. `slack`/`discord` send `{text}`/`{content}`,

@@ -103,6 +103,11 @@ export function describeAlert(a: DeviceAlert, now: number): string {
       return `🔋 ${name}'s battery is low${volts ? " (" + volts + ")" : ""}. Charge it soon.`;
     case "battery_critical":
       return `🪫 ${name}'s battery is almost empty${volts ? " (" + volts + ")" : ""}. It has shown its last picture, with a small battery icon in the corner, and won't change pictures or check in again until it's charged. Plug it in to bring it back.`;
+    case "still_battery_critical": {
+      const since =
+        a.lastSeenAt != null ? " It last checked in " + durationSince(a.lastSeenAt, now) + " ago." : "";
+      return `⏰ ${name} is still waiting to be charged.${since} It keeps its last picture but won't change it or check in until you plug it in.`;
+    }
     case "battery_ok":
       return `✅ ${name}'s battery is charged again${volts ? " (" + volts + ")" : ""}.`;
     case "display_fault":
@@ -182,7 +187,7 @@ export async function buildWebhookRequest(
       // Header values must stay ASCII — labels live only in the body.
       headers["Title"] = opts.test ? "E-Ink frame: test alert" : "E-Ink frame alert";
       const urgent = alerts.some((a) => a.kind === "offline" || a.kind === "still_offline" || a.kind === "low_battery" ||
-          a.kind === "battery_critical" ||
+          a.kind === "battery_critical" || a.kind === "still_battery_critical" ||
           a.kind === "display_fault" || a.kind === "still_display_fault"
       );
       headers["Tags"] = urgent ? "warning" : "white_check_mark";
