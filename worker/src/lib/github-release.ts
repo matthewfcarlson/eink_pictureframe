@@ -16,6 +16,18 @@ export const FIRMWARE_ASSET_NAMES: Record<string, string> = {
 
 export const KNOWN_BOARDS = Object.keys(FIRMWARE_ASSET_NAMES);
 
+/**
+ * Boards CI no longer builds (release-firmware.yml). Still KNOWN_BOARDS - their
+ * frames run the last release and still send crash reports - but the sync
+ * doesn't look for their assets, and the last release cataloged for them stays
+ * their newest. Deprecated 2026-12: ee04-7in3 (800x480 panel) and
+ * 133c02-7in09 (Good Display dev kit; the panel lives on as ee02-7in09).
+ */
+export const DEPRECATED_FIRMWARE_BOARDS: readonly string[] = ["ee04-7in3", "133c02-7in09"];
+
+/** The boards each release is expected to carry, and the sync catalogs. */
+export const RELEASED_BOARDS = KNOWN_BOARDS.filter((b) => !DEPRECATED_FIRMWARE_BOARDS.includes(b));
+
 interface GitHubAsset {
   name: string;
   browser_download_url: string;

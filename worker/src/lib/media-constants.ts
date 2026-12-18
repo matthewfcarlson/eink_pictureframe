@@ -57,7 +57,21 @@ export function resolveImageBoard(reported: string | null | undefined): BoardId 
   return IMAGE_BOARD_ALIASES[reported] ?? DEFAULT_BOARD_ID;
 }
 
+/** Every board an image variant can exist for: lookups, validation, deletes. */
 export const BOARD_IDS = Object.keys(BOARD_GEOMETRY) as BoardId[];
+
+/**
+ * Boards no longer rendered: new uploads, key rotations and re-renders skip
+ * them, and drop the board's existing variant for any image they touch (a
+ * variant left behind across a key rotation would be undecryptable). Frames
+ * on such a board keep showing the photos that still have a variant for it -
+ * rotation only offers those (lib/rotation.ts) - until none are left.
+ * ee04-7in3 (800x480): deprecated 2026-12, no longer released either.
+ */
+export const DEPRECATED_IMAGE_BOARDS: readonly BoardId[] = ["ee04-7in3"];
+
+/** The boards every upload / rotation / re-render produces a variant for. */
+export const RENDERED_BOARD_IDS = BOARD_IDS.filter((b) => !DEPRECATED_IMAGE_BOARDS.includes(b));
 
 export function isValidBoardId(value: string): value is BoardId {
   return (BOARD_IDS as string[]).includes(value);

@@ -5,7 +5,7 @@ import {
   validateCiphertextUploadFields,
   validateCiphertextVariantFields,
 } from "../../src/lib/image-upload";
-import { BOARD_IDS, IMAGE_PIPELINE_VERSION } from "../../src/lib/media-constants";
+import { RENDERED_BOARD_IDS, IMAGE_PIPELINE_VERSION } from "../../src/lib/media-constants";
 
 function file(bytes: number[] = [1, 2, 3]): File {
   return new File([new Uint8Array(bytes)], "blob");
@@ -16,7 +16,7 @@ const VALID_HASH = "0123456789abcdef"; // 16 hex chars
 /** A well-formed body: one `raw` plus every board's packed/thumb/hash fields. */
 function validBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const body: Record<string, unknown> = { raw: file() };
-  for (const board of BOARD_IDS) {
+  for (const board of RENDERED_BOARD_IDS) {
     body[`packed__${board}`] = file();
     body[`thumb__${board}`] = file();
     body[`packed_hash__${board}`] = VALID_HASH;
@@ -30,13 +30,19 @@ describe("validateCiphertextUploadFields", () => {
     expect("error" in result).toBe(false);
   });
 
+  it("doesn't ask for a deprecated board's variant (ee04-7in3)", () => {
+    expect(RENDERED_BOARD_IDS).not.toContain("ee04-7in3");
+    const result = validateCiphertextUploadFields(validBody());
+    expect("error" in result).toBe(false);
+  });
+
   it("rejects a packed_hash that isn't a string", () => {
-    const result = validateCiphertextUploadFields(validBody({ [`packed_hash__${BOARD_IDS[0]}`]: 12345 }));
+    const result = validateCiphertextUploadFields(validBody({ [`packed_hash__${RENDERED_BOARD_IDS[0]}`]: 12345 }));
     expect(result).toEqual({ error: expect.stringContaining("packed_hash") });
   });
 
   it("rejects a packed_hash of the wrong length", () => {
-    const result = validateCiphertextUploadFields(validBody({ [`packed_hash__${BOARD_IDS[0]}`]: "tooshort" }));
+    const result = validateCiphertextUploadFields(validBody({ [`packed_hash__${RENDERED_BOARD_IDS[0]}`]: "tooshort" }));
     expect(result).toEqual({ error: expect.stringContaining("packed_hash") });
   });
 
@@ -46,7 +52,7 @@ describe("validateCiphertextUploadFields", () => {
   });
 
   it("rejects a missing packed/thumb field for one board", () => {
-    const board = BOARD_IDS[0];
+    const board = RENDERED_BOARD_IDS[0];
     const withoutPacked = validBody();
     delete withoutPacked[`packed__${board}`];
     expect(validateCiphertextUploadFields(withoutPacked)).toEqual({ error: expect.stringContaining("required") });
@@ -62,7 +68,7 @@ describe("validateCiphertextUploadFields", () => {
   });
 
   it("rejects an invalid packed_encoding for one board", () => {
-    const result = validateCiphertextUploadFields(validBody({ [`packed_encoding__${BOARD_IDS[0]}`]: "gzip" }));
+    const result = validateCiphertextUploadFields(validBody({ [`packed_encoding__${RENDERED_BOARD_IDS[0]}`]: "gzip" }));
     expect(result).toEqual({ error: expect.stringContaining("packed_encoding") });
   });
 });
@@ -98,8 +104,8 @@ describe("readCiphertextUploadBytes", () => {
     const fields = validateCiphertextUploadFields(
       validBody({
         raw: file([1]),
-        [`packed__${BOARD_IDS[0]}`]: file([2, 2]),
-        [`thumb__${BOARD_IDS[0]}`]: file([3, 3, 3]),
+        [`packed__${RENDERED_BOARD_IDS[0]}`]: file([2, 2]),
+        [`thumb__${RENDERED_BOARD_IDS[0]}`]: file([3, 3, 3]),
       })
     );
     if ("error" in fields) throw new Error(fields.error);
@@ -107,8 +113,8 @@ describe("readCiphertextUploadBytes", () => {
     expect("error" in result).toBe(false);
     if (!("error" in result)) {
       expect(result.rawBytes).toEqual(new Uint8Array([1]));
-      expect(result.variants[BOARD_IDS[0]!]!.packedBytes).toEqual(new Uint8Array([2, 2]));
-      expect(result.variants[BOARD_IDS[0]!]!.thumbBytes).toEqual(new Uint8Array([3, 3, 3]));
+      expect(result.variants[RENDERED_BOARD_IDS[0]!]!.packedBytes).toEqual(new Uint8Array([2, 2]));
+      expect(result.variants[RENDERED_BOARD_IDS[0]!]!.thumbBytes).toEqual(new Uint8Array([3, 3, 3]));
     }
   });
 
@@ -119,7 +125,7 @@ describe("readCiphertextUploadBytes", () => {
   });
 
   it("rejects when a board's packed/thumb file is empty", async () => {
-    const fields = validateCiphertextUploadFields(validBody({ [`packed__${BOARD_IDS[0]}`]: file([]) }));
+    const fields = validateCiphertextUploadFields(validBody({ [`packed__${RENDERED_BOARD_IDS[0]}`]: file([]) }));
     if ("error" in fields) throw new Error(fields.error);
     expect(await readCiphertextUploadBytes(fields)).toEqual({ error: expect.stringContaining("Empty") });
   });
@@ -131,25 +137,25 @@ describe("cropped__<board> (optional cropped source)", () => {
     if ("error" in fields) throw new Error(fields.error);
     const result = await readCiphertextUploadBytes(fields);
     if ("error" in result) throw new Error(result.error);
-    for (const board of BOARD_IDS) expect(result.variants[board].croppedBytes).toBeNull();
+    for (const board of RENDERED_BOARD_IDS) expect(result.variants[board].croppedBytes).toBeNull();
   });
 
   it("reads a board's cropped bytes when present", async () => {
-    const fields = validateCiphertextUploadFields(validBody({ [`cropped__${BOARD_IDS[0]}`]: file([4, 4, 4, 4]) }));
+    const fields = validateCiphertextUploadFields(validBody({ [`cropped__${RENDERED_BOARD_IDS[0]}`]: file([4, 4, 4, 4]) }));
     if ("error" in fields) throw new Error(fields.error);
     const result = await readCiphertextUploadBytes(fields);
     if ("error" in result) throw new Error(result.error);
-    expect(result.variants[BOARD_IDS[0]!]!.croppedBytes).toEqual(new Uint8Array([4, 4, 4, 4]));
-    expect(result.variants[BOARD_IDS[1]!]!.croppedBytes).toBeNull();
+    expect(result.variants[RENDERED_BOARD_IDS[0]!]!.croppedBytes).toEqual(new Uint8Array([4, 4, 4, 4]));
+    expect(result.variants[RENDERED_BOARD_IDS[1]!]!.croppedBytes).toBeNull();
   });
 
   it("rejects a non-File cropped value", () => {
-    const result = validateCiphertextUploadFields(validBody({ [`cropped__${BOARD_IDS[0]}`]: "not-a-file" }));
+    const result = validateCiphertextUploadFields(validBody({ [`cropped__${RENDERED_BOARD_IDS[0]}`]: "not-a-file" }));
     expect(result).toEqual({ error: expect.stringContaining("cropped__") });
   });
 
   it("rejects an empty cropped file", async () => {
-    const fields = validateCiphertextUploadFields(validBody({ [`cropped__${BOARD_IDS[0]}`]: file([]) }));
+    const fields = validateCiphertextUploadFields(validBody({ [`cropped__${RENDERED_BOARD_IDS[0]}`]: file([]) }));
     if ("error" in fields) throw new Error(fields.error);
     expect(await readCiphertextUploadBytes(fields)).toEqual({ error: expect.stringContaining("Empty") });
   });
@@ -186,12 +192,12 @@ describe("validateCiphertextVariantFields / readCiphertextVariantBytes (re-rende
     expect(fields.pipelineVersion).toBe(IMAGE_PIPELINE_VERSION);
     const bytes = await readCiphertextVariantBytes(fields);
     if ("error" in bytes) throw new Error(bytes.error);
-    for (const board of BOARD_IDS) expect(bytes.variants[board].packedBytes.byteLength).toBeGreaterThan(0);
+    for (const board of RENDERED_BOARD_IDS) expect(bytes.variants[board].packedBytes.byteLength).toBeGreaterThan(0);
   });
 
   it("still rejects a missing variant field", () => {
     const { raw, ...withoutRaw } = validBody();
-    delete withoutRaw[`packed__${BOARD_IDS[0]}`];
+    delete withoutRaw[`packed__${RENDERED_BOARD_IDS[0]}`];
     expect(validateCiphertextVariantFields(withoutRaw)).toEqual({ error: expect.stringContaining("required") });
   });
 });

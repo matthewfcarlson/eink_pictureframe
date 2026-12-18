@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { BOARD_IDS, DEFAULT_BOARD_ID, DITHER_ALGORITHMS, isValidBoardId, type BoardId, type DitherAlgorithm, type Env } from "../../types";
+import { BOARD_IDS, RENDERED_BOARD_IDS, DEFAULT_BOARD_ID, DITHER_ALGORITHMS, isValidBoardId, type BoardId, type DitherAlgorithm, type Env } from "../../types";
 import { requireAdmin } from "../../lib/admin-middleware";
 import { assertBucketAccess, assertBucketReadAccess } from "../../lib/bucket-access";
 import { invalidateRotationCache, invalidateRotationCacheForBucketConsumers } from "../../lib/rotation";
@@ -173,7 +173,7 @@ export function registerAdminImageRoutes(app: Hono<{ Bindings: Env }>) {
         dither_algorithm: ditherParam,
         pipeline_version: fields.pipelineVersion,
         variants: Object.fromEntries(
-          BOARD_IDS.map((board) => [
+          RENDERED_BOARD_IDS.map((board) => [
             board,
             {
               packed_hash: fields.variants[board].packedHash,

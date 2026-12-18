@@ -1,6 +1,6 @@
 import type { Env } from "../types";
 import type { CiphertextVariantBytes, CiphertextVariantFields } from "./image-upload";
-import { BOARD_IDS, type BoardId, type PackedEncoding } from "./media-constants";
+import { BOARD_IDS, DEPRECATED_IMAGE_BOARDS, RENDERED_BOARD_IDS, type BoardId, type PackedEncoding } from "./media-constants";
 
 /** KV keys for the blobs kept per catalog image — see plan §Storage (KV-only).
  *  `packed`/`thumb`/`cropped` are per-board (migrations/0019_image_board_variants.sql -
@@ -124,13 +124,20 @@ export async function getImageVariant(env: Env, imageId: string, board: BoardId)
 /** Writes every board's packed/thumb/cropped blobs for one image — shared by
  *  upload, rotation's reencrypt-image and rerender. */
 export async function putImageVariantBlobs(env: Env, deviceKey: string, imageId: string, bytes: CiphertextVariantBytes): Promise<void> {
-  await Promise.all(
-    BOARD_IDS.flatMap((board) => [
+  await Promise.all([
+    ...RENDERED_BOARD_IDS.flatMap((board) => [
       putPackedImage(env, deviceKey, imageId, board, bytes.variants[board].packedBytes),
       putThumbnail(env, deviceKey, imageId, board, bytes.variants[board].thumbBytes),
       putOrDeleteCroppedSource(env, deviceKey, imageId, board, bytes.variants[board].croppedBytes),
-    ])
-  );
+    ]),
+    // A deprecated board's old variant can't follow this write (it may be
+    // under a retired key now): drop it. See DEPRECATED_IMAGE_BOARDS.
+    ...DEPRECATED_IMAGE_BOARDS.flatMap((board) => [
+      env.KV.delete(imageStoreKeys.packed(deviceKey, imageId, board)),
+      env.KV.delete(imageStoreKeys.thumb(deviceKey, imageId, board)),
+      env.KV.delete(imageStoreKeys.cropped(deviceKey, imageId, board)),
+    ]),
+  ]);
 }
 
 /** One image_variants upsert per board, for the caller to include in its D1 batch. */
@@ -140,7 +147,10 @@ export function upsertImageVariantStatements(
   fields: CiphertextVariantFields,
   bytes: CiphertextVariantBytes
 ): D1PreparedStatement[] {
-  return BOARD_IDS.map((board) =>
+  const deprecated = DEPRECATED_IMAGE_BOARDS.map((board) =>
+    env.DB.prepare("DELETE FROM image_variants WHERE image_id = ? AND board = ?").bind(imageId, board)
+  );
+  return deprecated.concat(RENDERED_BOARD_IDS.map((board) =>
     env.DB.prepare(
       `INSERT INTO image_variants (image_id, board, packed_encoding, packed_hash, packed_bytes, cropped_bytes)
        VALUES (?, ?, ?, ?, ?, ?)
@@ -157,5 +167,5 @@ export function upsertImageVariantStatements(
       bytes.variants[board].packedBytes.byteLength,
       bytes.variants[board].croppedBytes?.byteLength ?? null
     )
-  );
+  ));
 }

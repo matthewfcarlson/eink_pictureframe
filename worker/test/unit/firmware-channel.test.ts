@@ -108,6 +108,9 @@ describe("beta channel", () => {
       [`${BOARD} (beta)`]: { version: "0.5.7", isNew: true },
     });
 
+    // Deprecated boards aren't looked for any more (release-firmware.yml stopped building them).
+    const synced = Object.keys(await syncLatestFirmwareRelease(env));
+    expect(synced.some((k) => k.startsWith("ee04-7in3") || k.startsWith("133c02-7in09"))).toBe(false);
     expect((await resolveFirmwareTarget(env, "stable-frame", BOARD))?.version).toBe("0.5.6");
     expect((await resolveFirmwareTarget(env, "beta-frame", BOARD))?.version).toBe("0.5.7");
     expect(await resolveFirmwareTarget(env, "unset-frame", BOARD)).toBeNull();

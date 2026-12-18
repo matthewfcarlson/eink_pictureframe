@@ -7,7 +7,7 @@ import {
   resolveBoardAsset,
   downloadFirmwareAsset,
   downloadFirmwareSignature,
-  KNOWN_BOARDS,
+  RELEASED_BOARDS,
 } from "../../lib/github-release";
 import type { GitHubRelease } from "../../lib/github-release";
 import { computeSha256Hex, putFirmwareBinary } from "../../lib/firmware-store";
@@ -103,7 +103,7 @@ export async function syncLatestFirmwareRelease(
 ): Promise<Record<string, { version: string; isNew: boolean } | null>> {
   const { stable, beta } = pickReleasesToSync(await fetchRecentGitHubReleases(env));
   const results: Record<string, { version: string; isNew: boolean } | null> = {};
-  for (const board of KNOWN_BOARDS) {
+  for (const board of RELEASED_BOARDS) {
     results[board] = stable ? await syncBoardRelease(env, board, stable) : null;
     if (beta) results[`${board} (beta)`] = await syncBoardRelease(env, board, beta);
   }

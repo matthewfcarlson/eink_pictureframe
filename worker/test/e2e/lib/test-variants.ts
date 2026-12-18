@@ -15,7 +15,7 @@ import { buildDummyBlob, buildEe04TestPackedImage, buildTestPackedImage } from "
 export async function buildBothBoardVariants(
   bucketKey: CryptoKey,
   opts: { croppedLabel?: string } = {}
-): Promise<Record<BoardId, CiphertextVariant>> {
+): Promise<Partial<Record<BoardId, CiphertextVariant>>> {
   const ee02 = buildTestPackedImage();
   const ee04 = buildEe04TestPackedImage();
   const [ee02Packed, ee04Packed, thumb] = await Promise.all([

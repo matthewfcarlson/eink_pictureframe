@@ -17,7 +17,7 @@ import {
   unwrapKeyWith,
   wrapKeyFor,
 } from "../../src/client/crypto";
-import { BOARD_IDS, IMAGE_PIPELINE_VERSION } from "../../src/lib/media-constants";
+import { RENDERED_BOARD_IDS, IMAGE_PIPELINE_VERSION } from "../../src/lib/media-constants";
 import { AdminClient } from "./lib/admin-client";
 import { buildDummyBlob } from "./lib/test-image";
 import { buildBothBoardVariants } from "./lib/test-variants";
@@ -276,7 +276,7 @@ describe("e2e: private bucket sharing", () => {
 
     // Each board's cropped source (migrations/0028_image_cropped_source.sql)
     // was replaced along with everything else, under the new key.
-    for (const board of BOARD_IDS) {
+    for (const board of RENDERED_BOARD_IDS) {
       const croppedAfter = await adminA.getCroppedSourceCiphertext(imagesForAAfter[0]!.id, board);
       expect(croppedAfter, `${board} cropped source should survive rotation`).not.toBeNull();
       const decryptedCropped = await aesGcmDecryptBlob(await importAesKeyRaw(unwrappedForAAfter), croppedAfter!);
@@ -298,7 +298,7 @@ describe("e2e: private bucket sharing", () => {
     // (c) third excluded account still cannot see/access the bucket after rotation.
     expect((await adminC.getBuckets()).find((b) => b.id === bucketId)).toBeUndefined();
     await expect(adminC.listImages(bucketId)).rejects.toThrow(/403/);
-    await expect(adminC.getCroppedSourceCiphertext(imagesForAAfter[0]!.id, BOARD_IDS[0]!)).rejects.toThrow(/403/);
+    await expect(adminC.getCroppedSourceCiphertext(imagesForAAfter[0]!.id, RENDERED_BOARD_IDS[0]!)).rejects.toThrow(/403/);
 
     // Device extension: the assigned device's wrapped key is genuinely
     // updated too. A fresh, real, signed /device_config request (nonce must
@@ -341,7 +341,7 @@ describe("e2e: private bucket sharing", () => {
     });
     const [withCrop] = await admin.listImages(bucketId);
     expect(withCrop!.pipeline_version, "no pipeline_version sent = legacy v1").toBe(1);
-    for (const board of BOARD_IDS) {
+    for (const board of RENDERED_BOARD_IDS) {
       expect(withCrop!.variants[board]!.cropped_bytes).toBeGreaterThan(0);
       const ciphertext = await admin.getCroppedSourceCiphertext(withCrop!.id, board);
       expect(new TextDecoder().decode(await aesGcmDecryptBlob(bucketKey, ciphertext!))).toBe(`e2e-test-cropped-${board}`);
@@ -356,7 +356,7 @@ describe("e2e: private bucket sharing", () => {
     const [withoutCrop] = await admin.listImages(bucketId);
     expect(withoutCrop!.pipeline_version).toBe(IMAGE_PIPELINE_VERSION);
     expect(withoutCrop!.id).toBe(withCrop!.id);
-    for (const board of BOARD_IDS) {
+    for (const board of RENDERED_BOARD_IDS) {
       expect(withoutCrop!.variants[board]!.cropped_bytes).toBeNull();
       expect(await admin.getCroppedSourceCiphertext(withoutCrop!.id, board)).toBeNull();
     }
@@ -405,7 +405,7 @@ describe("e2e: private bucket sharing", () => {
     const [after] = await admin.listImages(bucketId);
     expect(after!.id).toBe(before!.id);
     expect(after!.pipeline_version).toBe(IMAGE_PIPELINE_VERSION);
-    for (const board of BOARD_IDS) {
+    for (const board of RENDERED_BOARD_IDS) {
       expect(after!.variants[board]!.cropped_bytes).toBeGreaterThan(0);
       const cropped = await admin.getCroppedSourceCiphertext(after!.id, board);
       expect(new TextDecoder().decode(await aesGcmDecryptBlob(bucketKey, cropped!))).toBe(`e2e-test-cropped-new-${board}`);

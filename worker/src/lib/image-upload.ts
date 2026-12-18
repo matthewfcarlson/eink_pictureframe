@@ -3,7 +3,7 @@
  * ciphertext variant per board" request bodies — the shape POST
  * /admin/images/upload and POST /admin/buckets/:id/rotate/:rotationId/
  * reencrypt-image/:imageId both accept (a multipart form with a `raw` File,
- * plus per board in BOARD_IDS: `packed__<board>`/`thumb__<board>` Files and
+ * plus per board in RENDERED_BOARD_IDS: `packed__<board>`/`thumb__<board>` Files and
  * a `packed_hash__<board>`/`packed_encoding__<board>` string pair). Factored
  * out so the rotation route doesn't duplicate admin/images.ts's field checks
  * — see root CLAUDE.md's encrypted-buckets plan; neither route ever sees
@@ -27,7 +27,7 @@
  * re-derives the packed pixels, so the old hash may be stale either way).
  */
 
-import { BOARD_IDS, IMAGE_PIPELINE_VERSION, isValidPackedEncoding, type BoardId, type PackedEncoding } from "./media-constants";
+import { RENDERED_BOARD_IDS, IMAGE_PIPELINE_VERSION, isValidPackedEncoding, type BoardId, type PackedEncoding } from "./media-constants";
 
 export interface CiphertextUploadVariantFields {
   packed: File;
@@ -67,7 +67,7 @@ export function validateCiphertextUploadFields(body: Record<string, unknown>): C
 /** validateCiphertextUploadFields minus the `raw` file. */
 export function validateCiphertextVariantFields(body: Record<string, unknown>): CiphertextVariantFields | { error: string } {
   const variants = {} as Record<BoardId, CiphertextUploadVariantFields>;
-  for (const board of BOARD_IDS) {
+  for (const board of RENDERED_BOARD_IDS) {
     const packed = body[`packed__${board}`];
     const thumb = body[`thumb__${board}`];
     const cropped = body[`cropped__${board}`];
@@ -131,7 +131,7 @@ export async function readCiphertextUploadBytes(fields: CiphertextUploadFields):
 /** readCiphertextUploadBytes minus the `raw` file. */
 export async function readCiphertextVariantBytes(fields: CiphertextVariantFields): Promise<CiphertextVariantBytes | { error: string }> {
   const variants = {} as Record<BoardId, CiphertextUploadVariantBytes>;
-  for (const board of BOARD_IDS) {
+  for (const board of RENDERED_BOARD_IDS) {
     const variant = fields.variants[board];
     const [packedBytes, thumbBytes, croppedBytes] = await Promise.all([
       variant.packed.arrayBuffer().then((b) => new Uint8Array(b)),

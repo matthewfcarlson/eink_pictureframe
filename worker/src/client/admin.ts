@@ -36,7 +36,7 @@ import {
 } from "./crypto";
 import { DEFAULT_CROP, decodeToBoardBuffer, resizeForStorage, type CropParams } from "./decode";
 import { PIPELINE_DITHER_NAME, computeHash16, enhanceAndDither, packToNibbles } from "../lib/dither";
-import { BOARD_GEOMETRY, BOARD_IDS, DEFAULT_BOARD_ID, IMAGE_PIPELINE_VERSION, type BoardId } from "../lib/media-constants";
+import { BOARD_GEOMETRY, RENDERED_BOARD_IDS, DEFAULT_BOARD_ID, IMAGE_PIPELINE_VERSION, type BoardId } from "../lib/media-constants";
 import { compressPackedForUpload } from "./compress";
 import { populateTimezoneSelect, selectedOffsetMinutes } from "./timezones";
 import { makeCroppedSourceJpeg, makeThumbnailJpeg } from "./thumbnail";
@@ -2310,7 +2310,7 @@ async function processAndUploadImage(item: UploadQueueItem, isRetry = false): Pr
   // so any device subscribed to this bucket, whatever its screen, is
   // servable without a second upload.
   await Promise.all(
-    BOARD_IDS.map(async (board) => {
+    RENDERED_BOARD_IDS.map(async (board) => {
       const landscape = await decodeToBoardBuffer(file, crop, board);
       // Both come from the upright crop BEFORE enhance() touches anything:
       // the cropped source (migrations/0028_image_cropped_source.sql) is what
@@ -2684,10 +2684,10 @@ async function renderStoredImageVariants(
   // Every board's stored crop up front, so a board with none (e.g. added
   // after this photo was last rendered) can borrow a same-shaped sibling's.
   const stored = new Map<BoardId, Uint8Array | null>(
-    await Promise.all(BOARD_IDS.map(async (b) => [b, await fetchCroppedSource(imageId, b, readKey)] as const))
+    await Promise.all(RENDERED_BOARD_IDS.map(async (b) => [b, await fetchCroppedSource(imageId, b, readKey)] as const))
   );
   await Promise.all(
-    BOARD_IDS.map(async (board) => {
+    RENDERED_BOARD_IDS.map(async (board) => {
       // The stored crop is already exactly this board's upright size, so
       // decodeToBoardBuffer's cover-fit is a 1:1 draw - DEFAULT_CROP only
       // matters on the raw-original fallback.
@@ -2744,7 +2744,7 @@ function uprightSize(board: BoardId): string {
  */
 function findCropSibling(board: BoardId, hasCrop: (b: BoardId) => boolean): BoardId | null {
   const size = uprightSize(board);
-  return BOARD_IDS.find((o) => o !== board && hasCrop(o) && uprightSize(o) === size) ?? null;
+  return RENDERED_BOARD_IDS.find((o) => o !== board && hasCrop(o) && uprightSize(o) === size) ?? null;
 }
 
 /** Re-renders one already-stored image with the current pipeline, under the
@@ -2796,7 +2796,7 @@ async function rerenderOutdatedImages(bucketId: string) {
   // same-shaped sibling to borrow one from, so it's re-cropped centered.
   const hasCrop = (img: any) => (b: BoardId) => !!img.variants?.[b]?.cropped_bytes;
   const withoutCrop = outdated.filter((img) =>
-    BOARD_IDS.some((b) => !hasCrop(img)(b) && !findCropSibling(b, hasCrop(img)))
+    RENDERED_BOARD_IDS.some((b) => !hasCrop(img)(b) && !findCropSibling(b, hasCrop(img)))
   ).length;
   const proceed = confirm(
     "Re-render " + outdated.length + (outdated.length === 1 ? " photo" : " photos") + " with the latest image processing? " +

@@ -1,5 +1,6 @@
 import type { Env, ImageMeta, RotationSnapshot } from "../types";
 import { kvKeys } from "./kv-keys";
+import { resolveImageBoard, type BoardId } from "./media-constants";
 
 /** How many served image ids we keep around per device. The pick only ever
  *  consults the newest recentWindow(imageCount) of them; the rest are kept so
@@ -14,11 +15,17 @@ function recentWindow(imageCount: number): number {
   return Math.min(RECENT_HISTORY_CAP, Math.floor(imageCount / 2));
 }
 
-async function loadImagesForKey(env: Env, deviceKey: string): Promise<ImageMeta[]> {
+/** Only images with a variant for `board`: one without (uploaded after the
+ *  board was deprecated, or from before it existed) would just be the
+ *  "no images" screen on that frame, so it isn't offered at all. */
+async function loadImagesForKey(env: Env, deviceKey: string, board: BoardId): Promise<ImageMeta[]> {
   const imagesResult = await env.DB.prepare(
-    `SELECT id, filename, key_version FROM images WHERE device_key = ? ORDER BY filename ASC`
+    `SELECT id, filename, key_version FROM images
+     WHERE device_key = ?1
+       AND EXISTS (SELECT 1 FROM image_variants v WHERE v.image_id = images.id AND v.board = ?2)
+     ORDER BY filename ASC`
   )
-    .bind(deviceKey)
+    .bind(deviceKey, board)
     .all<{ id: string; filename: string; key_version: number }>();
 
   return imagesResult.results.map((row) => ({
@@ -59,7 +66,13 @@ function parseRecentImageIds(raw: string | null | undefined): string[] {
  */
 async function loadSnapshotFromD1(env: Env, deviceKey: string): Promise<RotationSnapshot> {
   const bucketIds = await getSubscribedBucketIds(env, deviceKey);
-  const perBucketImages = await Promise.all(bucketIds.map((bucketId) => loadImagesForKey(env, bucketId)));
+  // The board it last reported (on /device_config, which precedes every
+  // /image_packed), mapped the same way the image routes map X-Device-Board.
+  const device = await env.DB.prepare("SELECT board FROM devices WHERE mac = ?")
+    .bind(deviceKey)
+    .first<{ board: string | null }>();
+  const board = resolveImageBoard(device?.board);
+  const perBucketImages = await Promise.all(bucketIds.map((bucketId) => loadImagesForKey(env, bucketId, board)));
   const images = perBucketImages.flat().sort((a, b) => a.filename.localeCompare(b.filename));
 
   const stateRow = await env.DB.prepare(

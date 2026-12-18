@@ -1,5 +1,5 @@
 import type { WrappedKey } from "../../../src/client/crypto";
-import { BOARD_IDS, type BoardId, type PackedEncoding } from "../../../src/lib/media-constants";
+import { RENDERED_BOARD_IDS, type BoardId, type PackedEncoding } from "../../../src/lib/media-constants";
 
 /** One board's already-encrypted packed+thumbnail ciphertext for an upload/
  *  reencrypt-image call - see routes/admin/images.ts's doc comment. A bucket
@@ -231,7 +231,7 @@ export class AdminClient {
    *  assert on 409/403 as well as success. */
   async rerenderImageRaw(
     imageId: string,
-    opts: { keyVersion: number; variants: Record<BoardId, CiphertextVariant>; pipelineVersion?: number }
+    opts: { keyVersion: number; variants: Partial<Record<BoardId, CiphertextVariant>>; pipelineVersion?: number }
   ): Promise<Response> {
     const form = buildVariantFormData({ raw: null, variants: opts.variants, pipelineVersion: opts.pipelineVersion });
     form.set("key_version", String(opts.keyVersion));
@@ -242,7 +242,7 @@ export class AdminClient {
     bucketId: string,
     rotationId: string,
     imageId: string,
-    opts: { raw: Uint8Array; variants: Record<BoardId, CiphertextVariant>; pipelineVersion?: number }
+    opts: { raw: Uint8Array; variants: Partial<Record<BoardId, CiphertextVariant>>; pipelineVersion?: number }
   ): Promise<void> {
     const form = buildVariantFormData(opts);
     const res = await fetch(`${this.baseUrl}/admin/buckets/${bucketId}/rotate/${rotationId}/reencrypt-image/${imageId}`, {
@@ -347,7 +347,7 @@ export class AdminClient {
     filename: string,
     opts: {
       raw: Uint8Array;
-      variants: Record<BoardId, CiphertextVariant>;
+      variants: Partial<Record<BoardId, CiphertextVariant>>;
       contentHash?: string;
       allowDuplicate?: boolean;
       pipelineVersion?: number;
@@ -366,7 +366,7 @@ export class AdminClient {
     filename: string,
     opts: {
       raw: Uint8Array;
-      variants: Record<BoardId, CiphertextVariant>;
+      variants: Partial<Record<BoardId, CiphertextVariant>>;
       contentHash?: string;
       allowDuplicate?: boolean;
       pipelineVersion?: number;
@@ -384,14 +384,15 @@ export class AdminClient {
 
 function buildVariantFormData(opts: {
   raw: Uint8Array | null;
-  variants: Record<BoardId, CiphertextVariant>;
+  variants: Partial<Record<BoardId, CiphertextVariant>>;
   pipelineVersion?: number;
 }): FormData {
   const form = new FormData();
   if (opts.raw) form.set("raw", new Blob([new Uint8Array(opts.raw)]), "raw.bin");
   if (opts.pipelineVersion !== undefined) form.set("pipeline_version", String(opts.pipelineVersion));
-  for (const board of BOARD_IDS) {
+  for (const board of RENDERED_BOARD_IDS) {
     const variant = opts.variants[board];
+    if (!variant) throw new Error(`test upload is missing the ${board} variant`);
     form.set(`packed_hash__${board}`, variant.packedHash);
     form.set(`packed_encoding__${board}`, variant.packedEncoding ?? "identity");
     form.set(`packed__${board}`, new Blob([new Uint8Array(variant.packed)]), `packed-${board}.bin`);

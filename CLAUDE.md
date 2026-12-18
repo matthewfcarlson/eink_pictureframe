@@ -7,21 +7,31 @@ API. Two boards are supported:
 - **EE02**: ESP32-S3, drives a 13.3" Spectra 6 (6-color) display via dual
   UC8179 controllers.
 - **EE04**: a second board, drives a 7.3" Six-Color 800×480 panel via a
-  single ED2208 controller.
+  single ED2208 controller. **Deprecated (2026-12)**, along with
+  `133c02-7in09` below: CI no longer builds or releases either (last release
+  v0.5.7; `DEPRECATED_FIRMWARE_BOARDS` in `lib/github-release.ts`), and
+  uploads no longer render an EE04 image variant (`DEPRECATED_IMAGE_BOARDS` /
+  `RENDERED_BOARD_IDS` in `lib/media-constants.ts`). The source and
+  PlatformIO environments stay for local builds. An EE04 frame keeps rotating
+  through the photos that still have its variant: rotation only offers a frame
+  images with a variant for its board (`lib/rotation.ts`). Any re-render or
+  key rotation of an image drops its EE04 variant, since a variant left behind
+  across a key rotation couldn't be decrypted. A rotated bucket, or one with
+  no EE04 variants left, leaves that frame on the "no images" screen.
 
 Two more **experimental, hardware-unverified** targets drive Good Display's
 7.09" GDEB0709E01 (1200x1600 portrait Spectra 6, dual controller) from one
 driver, `firmware/src/gdeb0709/`, selected by `TARGET_*` flag:
 `133c02-7in09` (Good Display ESP32-133C02 dev kit, no battery circuit;
-temporary bring-up) and `ee02-7in09` (the same panel on the EE02 carrier, the
+temporary bring-up, now deprecated - see EE04 above) and `ee02-7in09` (the same panel on the EE02 carrier, the
 intended end state). Init values are Good Display's own GDEB0709E01 demo, not
 the 13.3" ones; see `GDEB0709E01-COMPATIBILITY.md`. The Worker treats them as
 one image board, `ee02-7in09` (`needsRotation: false`); `133c02-7in09` is an
 alias (`IMAGE_BOARD_ALIASES`/`resolveImageBoard()` in
 `lib/media-constants.ts`) so uploads render one extra variant, not two, while
 each still has its own OTA asset. Images uploaded before this board existed
-have no `ee02-7in09` variant and show the "no images" QR on these devices
-until re-uploaded.
+have no `ee02-7in09` variant, so rotation skips them on these devices until
+they're re-rendered.
 
 Reference docs:
 - Seeed EE02 getting-started: https://wiki.seeedstudio.com/getting_started_with_ee02/
@@ -226,17 +236,19 @@ can be shared across accounts via invite link
 device's MAC for registration.
 
 A bucket is never board-scoped. Instead, every image gets a packed+thumbnail
-variant per board (`ee02-13in3`/`ee04-7in3` - see `lib/media-constants.ts`'s
+variant per rendered board (`RENDERED_BOARD_IDS`: `ee02-13in3`/`ee02-7in09` - see `lib/media-constants.ts`'s
 `BoardGeometry`, `migrations/0019_image_board_variants.sql`'s `image_variants`
 table), generated automatically on every upload
 (`worker/src/client/admin.ts`'s `processAndUploadImage`/`reencryptOneImage` loop over
 both boards from the same crop). Any device subscribed to a bucket is served
 whichever variant matches its own `X-Device-Board`
 (`lib/image-store.ts`'s `getImageVariant`), so one bucket happily mixes EE02
-and EE04 devices. If an image somehow lacks a variant for a requesting
-device's board (data that predates this feature and was never re-uploaded),
-`/image_packed` falls back to the "no images assigned" QR rather than
-streaming a wrong-sized buffer.
+and EE04 devices. An image with no variant for a device's board (it
+predates that board, or the board is deprecated) isn't in that device's
+rotation at all (`loadImagesForKey` filters on `image_variants`, using the
+board in `devices.board`). Only if a device has no such image left does it
+get the "no images assigned" QR; `/image_packed` keeps that QR as a fallback
+rather than ever streaming a wrong-sized buffer.
 
 ## Encrypted Image Buckets
 
@@ -727,8 +739,9 @@ risk (2026-07-13 privacy review).
 **Flow:** bump `FIRMWARE_VERSION` in `lib/common/version.h` (one version for
 every board) -> commit -> `git tag vX.Y.Z` -> push (Workers Builds deploys the Worker; run any new migration first). CI
 (`.github/workflows/release-firmware.yml`) builds every product-firmware
-environment and attaches board-specific assets (`firmware-ee02-13in3.bin`,
-`firmware-ee04-7in3.bin`, never `ee04-7in3-bringup`) to the GitHub release.
+environment still released and attaches board-specific assets
+(`firmware-ee02-13in3.bin`, `firmware-ee02-7in09.bin`; not the deprecated
+`ee04-7in3`/`133c02-7in09`, never `ee04-7in3-bringup`) to the GitHub release.
 The Worker catalogs new releases via a 6h cron or an admin's "Sync from
 GitHub" click (`worker/src/routes/admin/firmware.ts`) — every `stable`
 device on that board gets it on its next wake. Admin sets a device's channel

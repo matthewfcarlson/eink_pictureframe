@@ -11,13 +11,13 @@ name: Release firmware
 # un-marking it on GitHub (`gh release edit vX.Y.Z --prerelease=false
 # --latest`), then "Sync from GitHub" in /admin (or wait for the 6h cron).
 #
-# Builds both product-firmware environments (ee02-13in3, ee04-7in3) and
-# uploads each as a distinctly-named asset (firmware-<board>.bin) on the same
-# release, since they share one FIRMWARE_VERSION. Does NOT build
-# ee04-7in3-bringup — that's a standalone manual-use environment (display
-# driver bring-up only, no OTA client), never part of a release.
-# worker/src/lib/github-release.ts's FIRMWARE_ASSET_NAMES map must stay in
-# sync with these asset names.
+# Builds the released product-firmware environments (ee02-13in3, ee02-7in09)
+# and uploads each as a distinctly-named asset (firmware-<board>.bin) on the
+# same release, since they share one FIRMWARE_VERSION. Not built: the
+# deprecated ee04-7in3 and 133c02-7in09 (last released in v0.5.7), and
+# ee04-7in3-bringup (a manual-use display smoke test, never released).
+# worker/src/lib/github-release.ts's FIRMWARE_ASSET_NAMES / RELEASED_BOARDS
+# must stay in sync with these asset names.
 on:
   push:
     tags:
@@ -44,14 +44,15 @@ jobs:
 
       - name: Build firmware
         working-directory: firmware
-        run: pio run -e ee02-13in3 -e ee04-7in3 -e ee02-7in09 -e 133c02-7in09
+        # ee04-7in3 and 133c02-7in09 are deprecated (2026-12): still in
+        # platformio.ini for local builds, no longer released. The Worker's
+        # DEPRECATED_FIRMWARE_BOARDS (lib/github-release.ts) matches.
+        run: pio run -e ee02-13in3 -e ee02-7in09
 
       - name: Rename build artifacts
         run: |
           cp firmware/.pio/build/ee02-13in3/firmware.bin firmware-ee02-13in3.bin
-          cp firmware/.pio/build/ee04-7in3/firmware.bin firmware-ee04-7in3.bin
           cp firmware/.pio/build/ee02-7in09/firmware.bin firmware-ee02-7in09.bin
-          cp firmware/.pio/build/133c02-7in09/firmware.bin firmware-133c02-7in09.bin
 
       # Frames only install firmware signed with the maintainer's OTA key (the
       # matching public key is compiled in: firmware/lib/common/ota_signing_key.h).
@@ -68,7 +69,7 @@ jobs:
           KEYFILE="$(mktemp)"
           trap 'rm -f "$KEYFILE"' EXIT
           printf '%s\n' "$OTA_SIGNING_KEY" > "$KEYFILE"
-          for board in ee02-13in3 ee04-7in3 ee02-7in09 133c02-7in09; do
+          for board in ee02-13in3 ee02-7in09; do
             node firmware/tools/fw_sign.mjs sign "$KEYFILE" "$board" "$VERSION" "firmware-$board.bin" > "firmware-$board.bin.sig"
             # Prove the signature checks out against the public key in the repo.
             node firmware/tools/fw_sign.mjs verify "$board" "$VERSION" "firmware-$board.bin" "$(cat firmware-$board.bin.sig)"
@@ -79,12 +80,8 @@ jobs:
         with:
           files: |
             firmware-ee02-13in3.bin
-            firmware-ee04-7in3.bin
             firmware-ee02-7in09.bin
-            firmware-133c02-7in09.bin
             firmware-ee02-13in3.bin.sig
-            firmware-ee04-7in3.bin.sig
             firmware-ee02-7in09.bin.sig
-            firmware-133c02-7in09.bin.sig
           generate_release_notes: true
           prerelease: true

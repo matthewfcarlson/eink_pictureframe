@@ -17,7 +17,7 @@ import {
 import { AdminClient } from "./lib/admin-client";
 import { averageColorInRow, countMagentaPixels, decodeJpeg } from "./lib/jpeg-utils";
 import { buildSimulator, runSimulatorOnce, type SimBoard } from "./lib/simulator";
-import { buildDummyBlob, buildEe04TestPackedImage, buildTestPackedImage } from "./lib/test-image";
+import { buildDummyBlob, buildTestPackedImage } from "./lib/test-image";
 import { registerTestAccount } from "./lib/virtual-authenticator";
 import { startWranglerDev, type WranglerDevHandle } from "./lib/wrangler-dev";
 
@@ -198,14 +198,14 @@ describe("simulator e2e: one bucket serves both EE02 and EE04 devices", () => {
     const { id: bucketId } = await admin.createBucket("e2e-shared-bucket", wrappedForOwner);
 
     const ee02Image = buildTestPackedImage();
-    const ee04Image = buildEe04TestPackedImage();
     // Any 16-hex string works as the keyed content hash — the Worker can't
     // verify it (it never sees plaintext), it only compares equal values.
     const CONTENT_HASH = "0123456789abcdef";
     const rawCiphertext = await aesGcmEncryptBlob(bucketKey, buildDummyBlob("raw"));
+    // No ee04-7in3 variant: that board is deprecated (DEPRECATED_IMAGE_BOARDS),
+    // so uploads no longer render it and its frame is never offered this image.
     const uploadVariants = {
       "ee02-13in3": { packedHash: ee02Image.packedHash, packed: await aesGcmEncryptBlob(bucketKey, ee02Image.packed), thumb: await aesGcmEncryptBlob(bucketKey, buildDummyBlob("thumb-ee02")) },
-      "ee04-7in3": { packedHash: ee04Image.packedHash, packed: await aesGcmEncryptBlob(bucketKey, ee04Image.packed), thumb: await aesGcmEncryptBlob(bucketKey, buildDummyBlob("thumb-ee04")) },
       "ee02-7in09": { packedHash: ee02Image.packedHash, packed: await aesGcmEncryptBlob(bucketKey, ee02Image.packed), thumb: await aesGcmEncryptBlob(bucketKey, buildDummyBlob("thumb-ee02-7in09")) },
     };
     await admin.uploadImage(bucketId, "e2e-test.bin", { raw: rawCiphertext, variants: uploadVariants, contentHash: CONTENT_HASH });
@@ -239,12 +239,13 @@ describe("simulator e2e: one bucket serves both EE02 and EE04 devices", () => {
     await admin.assignBucketToDevice(ee02Claim.mac, bucketId, await wrapKeyFor(ee02DevicePublicKeyRaw, bucketKeyRaw, HKDF_INFO_BUCKET_WRAP));
     await admin.assignBucketToDevice(ee04Claim.mac, bucketId, await wrapKeyFor(ee04DevicePublicKeyRaw, bucketKeyRaw, HKDF_INFO_BUCKET_WRAP));
 
-    // 5. Third boot each: both devices should now unwrap the SAME bucket
-    //    key from /device_config, decrypt /image_packed, and display THEIR
-    //    OWN board's rendition of the one uploaded image - top half black,
-    //    bottom half red - with no content-length rejection for either.
+    // 5. Third boot each: EE02 unwraps the bucket key from /device_config,
+    //    decrypts /image_packed and displays its rendition of the uploaded
+    //    image (top half black, bottom half red). EE04 is a deprecated board:
+    //    the image has no variant for it, so rotation never offers it and the
+    //    frame gets the "no images" screen rather than a wrong-sized buffer.
     await assertDisplaysUploadedImage("ee02", "boot3-image", ee02Image.packedHash);
-    await assertDisplaysUploadedImage("ee04", "boot3-image", ee04Image.packedHash);
+    await assertNoBucketScreen("ee04", bootNoBucket("ee04", "boot3-deprecated-no-variant"));
 
     // 6. Fourth boot each: still the same single image in the same bucket -
     //    rotation should keep serving it consistently rather than advancing
@@ -259,7 +260,6 @@ describe("simulator e2e: one bucket serves both EE02 and EE04 devices", () => {
     //    than a deep-sleep wake, so rtc.lastImageHash is legitimately empty
     //    again at the start of this one.
     await assertDisplaysUploadedImage("ee02", "boot4-still-image", ee02Image.packedHash);
-    await assertDisplaysUploadedImage("ee04", "boot4-still-image", ee04Image.packedHash);
 
     // 7. Server-scheduled quiet hours (the real product path: an override
     //    written by PUT /admin/schedule, served via /device_config, applied
