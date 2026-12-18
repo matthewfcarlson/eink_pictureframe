@@ -608,8 +608,10 @@ when it clears the latch and fetches a fresh image; a reading above 5V
 (external power, which `readBatteryVoltage()` otherwise reports as "no
 reading") also resumes, and entering config mode clears the hold by hand
 (`clearBatteryHold`). Below 3.10V, or after a brownout reset at <= 3.40V, it
-checks in but never touches the panel; a brownout on a better cell (3.40-3.70V)
-only skips that wake's refresh, no latch. Hold wakes are taken back off
+checks in but never touches the panel; a first brownout on a better cell
+(3.40-3.70V) just sleeps to the next scheduled wake (no WiFi, no latch; NVS
+`batt_bo` strike, cleared by any wake that completes), and a second one before
+a clean wake latches. Hold wakes are taken back off
 `OtaHealth`'s unconfirmed-boot count (`uncountBoot()`), so they can't trigger an
 update rollback. If the
 latching wake can't reach the server, or its final download fails, up to 3

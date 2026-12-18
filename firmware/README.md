@@ -563,8 +563,9 @@ makes one last refresh with a small battery icon in the corner
 (`battery_icon.h`), reports `X-Battery-State: critical` (the owner gets an
 email), and then only wakes hourly to read the ADC - no WiFi, no panel -
 until it reads >= 3.7V (charging). Below 3.10V, or right after a brownout
-reset at <= 3.40V, it skips even that last refresh (a brownout on a better
-cell only skips that one wake's refresh, without latching). External power
+reset at <= 3.40V, it skips even that last refresh (a first brownout on a better
+cell just sleeps to the next scheduled wake without WiFi; a second one before
+a clean wake latches). External power
 (> 5V on the divider) or entering config mode ends a hold. The latch is in NVS so a brownout
 can't loop it; if the latching wake couldn't reach the server, up to three
 hold wakes retry the report. A holding frame that drifts below 3.10V checks

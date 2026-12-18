@@ -138,6 +138,10 @@ public:
     // BATTERY_NO_REFRESH_VOLTAGE (one attempt per hold - see battery_guard.h).
     bool getBatteryFloorReported();
     void setBatteryFloorReported(bool reported);
+    // A brownout skipped a refresh and no wake has completed cleanly since:
+    // a second brownout then latches the hold (battery_guard.h).
+    bool getBatteryBrownoutStrike();
+    void setBatteryBrownoutStrike(bool strike);
 
     // This device's own P-256 keypair for encrypted-bucket key-wrapping (see
     // root CLAUDE.md's encrypted-buckets plan and device_app.h's
@@ -174,6 +178,7 @@ private:
     bool batteryHold_;
     uint8_t batteryReportRetries_;
     bool batteryFloorReported_;
+    bool batteryBrownoutStrike_;
     uint32_t requestNonce_;
     String sharingPrivateKeyHex_;
     String sharingPublicKeyBase64_;

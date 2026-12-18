@@ -19,6 +19,7 @@ static const char* KEY_AUTH_FAILURES = "auth_fails";
 static const char* KEY_BATTERY_HOLD = "batt_hold";
 static const char* KEY_BATTERY_REPORT_RETRIES = "batt_retry";
 static const char* KEY_BATTERY_FLOOR_REPORTED = "batt_floor";
+static const char* KEY_BATTERY_BROWNOUT_STRIKE = "batt_bo";
 static const char* KEY_REQUEST_NONCE = "req_nonce";
 static const char* KEY_SHARING_PRIV = "share_priv";
 static const char* KEY_SHARING_PUB = "share_pub";
@@ -40,6 +41,7 @@ ConfigManager::ConfigManager()
       batteryHold_(false),
       batteryReportRetries_(0),
       batteryFloorReported_(false),
+      batteryBrownoutStrike_(false),
       requestNonce_(0),
       sharingPrivateKeyHex_(""),
       sharingPublicKeyBase64_("") {
@@ -78,6 +80,7 @@ void ConfigManager::loadFromNVS() {
     batteryHold_ = prefs_.getBool(KEY_BATTERY_HOLD, false);
     batteryReportRetries_ = prefs_.getUChar(KEY_BATTERY_REPORT_RETRIES, 0);
     batteryFloorReported_ = prefs_.getBool(KEY_BATTERY_FLOOR_REPORTED, false);
+    batteryBrownoutStrike_ = prefs_.getBool(KEY_BATTERY_BROWNOUT_STRIKE, false);
     requestNonce_ = prefs_.getUInt(KEY_REQUEST_NONCE, 0);
     sharingPrivateKeyHex_ = prefs_.getString(KEY_SHARING_PRIV, "");
     sharingPublicKeyBase64_ = prefs_.getString(KEY_SHARING_PUB, "");
@@ -354,6 +357,18 @@ void ConfigManager::setBatteryFloorReported(bool reported) {
     batteryFloorReported_ = reported;
     prefs_.begin(NVS_NAMESPACE, false);
     prefs_.putBool(KEY_BATTERY_FLOOR_REPORTED, reported);
+    prefs_.end();
+}
+
+bool ConfigManager::getBatteryBrownoutStrike() {
+    return batteryBrownoutStrike_;
+}
+
+void ConfigManager::setBatteryBrownoutStrike(bool strike) {
+    if (strike == batteryBrownoutStrike_) return;
+    batteryBrownoutStrike_ = strike;
+    prefs_.begin(NVS_NAMESPACE, false);
+    prefs_.putBool(KEY_BATTERY_BROWNOUT_STRIKE, strike);
     prefs_.end();
 }
 

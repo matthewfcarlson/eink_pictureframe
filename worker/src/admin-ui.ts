@@ -225,10 +225,10 @@ export function renderAdminPage(): string {
       <span class="chevron">&#9662;</span>
     </div>
     <div class="accordion-body" id="firmware-accordion-body">
-      <p class="hint hint-block">Devices on the "stable" channel always run whichever release below was synced most recently for their own board &mdash; there's no picking a specific version. "beta" doesn't do anything yet (no beta channel exists).</p>
+      <p class="hint hint-block">Devices on the "stable" channel run the newest full release below for their own board; "beta" devices also get releases still marked "beta only" (published on GitHub as pre-releases). Promote one by un-marking it as a pre-release on GitHub, then sync.</p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Board</th><th>Version</th><th>Tag</th><th>Size</th><th>SHA-256</th><th>Synced</th></tr></thead>
+          <thead><tr><th>Board</th><th>Version</th><th>Tag</th><th>Channel</th><th>Size</th><th>SHA-256</th><th>Synced</th></tr></thead>
           <tbody id="firmware-releases-table"></tbody>
         </table>
       </div>

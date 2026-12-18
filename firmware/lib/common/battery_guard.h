@@ -97,7 +97,7 @@ enum class Action : uint8_t {
     Resume,        // was holding, battery is back: clear the latch, then a normal wake (full fetch)
     FinalRefresh,  // latch, check in, then one last refresh with the battery icon
     CheckInOnly,   // latch, check in, never touch the panel
-    SkipRefresh,   // no latch: check in, skip this wake's refresh (a brownout on a decent cell)
+    SkipRefresh,   // no latch, no WiFi: sleep to the next scheduled wake (a first brownout on a decent cell)
     Hold,          // latched and still low: ADC only, straight back to sleep
 };
 
@@ -109,15 +109,18 @@ enum class Action : uint8_t {
  * is exactly how a brownout loop starts. `brownoutReset` is
  * esp_reset_reason() == ESP_RST_BROWNOUT.
  */
-inline Action decide(float voltage, bool latched, bool brownoutReset) {
+inline Action decide(float voltage, bool latched, bool brownoutReset, bool priorBrownoutStrike = false) {
     if (voltage <= 0.0f) return latched ? Action::Hold : Action::Normal;
     if (latched) return voltage >= BATTERY_RESUME_VOLTAGE ? Action::Resume : Action::Hold;
     // A brownout means this battery couldn't carry the load just now, whatever
     // it reads at rest a moment later - unless it's plainly healthy or on USB.
-    // Near empty that's the end (latch); otherwise skip just this refresh, so
-    // the reboot can't refresh straight into another brownout.
+    // Near empty that's the end (latch). Otherwise the first brownout just
+    // sleeps to the next scheduled wake, with no WiFi either (the radio's
+    // peak may be what browned it out); a second one before any wake has
+    // completed cleanly means this cell can't run the frame: latch.
     if (brownoutReset && voltage < BATTERY_RESUME_VOLTAGE) {
-        return voltage <= BATTERY_BROWNOUT_LATCH_VOLTAGE ? Action::CheckInOnly : Action::SkipRefresh;
+        if (voltage <= BATTERY_BROWNOUT_LATCH_VOLTAGE || priorBrownoutStrike) return Action::CheckInOnly;
+        return Action::SkipRefresh;
     }
     if (voltage < BATTERY_NO_REFRESH_VOLTAGE) return Action::CheckInOnly;
     if (voltage <= BATTERY_CRITICAL_VOLTAGE) return Action::FinalRefresh;

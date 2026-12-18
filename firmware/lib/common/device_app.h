@@ -1979,7 +1979,8 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
     // hold it means "plugged in": let decide() see it, so it resumes.
     const float guardVoltage =
         rawBatteryVoltage > BATTERY_EXTERNAL_POWER_VOLTAGE ? rawBatteryVoltage : run.batteryVoltage;
-    BatteryGuard::Action battery = BatteryGuard::decide(guardVoltage, wasHolding, brownoutReset);
+    BatteryGuard::Action battery =
+        BatteryGuard::decide(guardVoltage, wasHolding, brownoutReset, configManager.getBatteryBrownoutStrike());
     if (battery == BatteryGuard::Action::Hold && run.batteryVoltage > 0 && configManager.getBatteryReportRetries() > 0) {
         // The wake that latched never reached the server: try the report (and,
         // if the battery allows, the icon refresh) again, a bounded number of times.
@@ -2008,6 +2009,16 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
                       BatteryGuard::actionName(battery));
     }
     switch (battery) {
+        case BatteryGuard::Action::SkipRefresh:
+            // First brownout on a cell that's otherwise fine: no latch, no
+            // alarm, and no WiFi either (its peak may be what browned it
+            // out). Sleep to the next scheduled wake; if that one browns out
+            // too before completing, decide() latches.
+            Serial.println("Browned out last boot - sleeping to the next scheduled wake");
+            configManager.setBatteryBrownoutStrike(true);
+            otaHealth.uncountBoot();  // no network tried: says nothing about the firmware
+            enterDeepSleep(calculateSleepSeconds(configManager), rtc);
+            return NormalModeResult::SLEEPING;
         case BatteryGuard::Action::Hold:
             // Still low: no WiFi, no panel. The last image (with its battery
             // icon) stays up on its own - e-paper needs no power to hold it.
@@ -2015,6 +2026,7 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
             enterDeepSleep(BATTERY_HOLD_CHECK_SECONDS, rtc);
             return NormalModeResult::SLEEPING;
         case BatteryGuard::Action::Resume:
+            configManager.setBatteryBrownoutStrike(false);
             configManager.setBatteryHold(false);
             configManager.setBatteryReportRetries(0);
             configManager.setBatteryFloorReported(false);
@@ -2032,7 +2044,6 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
             }
             break;
         case BatteryGuard::Action::Normal:
-        case BatteryGuard::Action::SkipRefresh:
             break;
     }
     const bool batteryCritical =
@@ -2093,8 +2104,8 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
     // a device-side concept) resolves to a release for THIS board (see
     // syncRemoteConfigAndTime / worker's lib/firmware-target.ts).
     const bool updateOffered = run.firmwareTargetVersion.length() > 0 && run.firmwareTargetVersion != FIRMWARE_VERSION;
-    const bool batteryTooLowForOta = batteryCritical || battery == BatteryGuard::Action::SkipRefresh ||
-                                     (run.batteryVoltage > 0 && run.batteryVoltage < BATTERY_OTA_MIN_VOLTAGE);
+    const bool batteryTooLowForOta =
+        batteryCritical || (run.batteryVoltage > 0 && run.batteryVoltage < BATTERY_OTA_MIN_VOLTAGE);
     if (updateOffered && batteryTooLowForOta) {
         Serial.printf("Firmware %s offered, but the battery is too low (%.2fV) - postponing the update\n",
                       run.firmwareTargetVersion.c_str(), run.batteryVoltage);
@@ -2129,15 +2140,6 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
         return NormalModeResult::SLEEPING;
     }
 
-    if (battery == BatteryGuard::Action::SkipRefresh) {
-        // Browned out on a cell that's otherwise fine: no latch, no alarm; just
-        // don't refresh straight into another brownout. Next scheduled wake
-        // refreshes as usual.
-        Serial.println("Browned out last boot - skipping this refresh; next scheduled wake tries again");
-        disconnectWiFi();
-        enterDeepSleep(calculateSleepSeconds(configManager), rtc);
-        return NormalModeResult::SLEEPING;
-    }
 
     if (battery == BatteryGuard::Action::CheckInOnly) {
         // Too low (or just browned out): the owner has been told via
@@ -2166,9 +2168,11 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
     switch (fetchAndDisplayImage(display, configManager, rtc, run)) {
         case ImageFetchResult::UNCHANGED:
             Serial.println("Image unchanged - going back to sleep");
+            configManager.setBatteryBrownoutStrike(false);  // a clean wake
             break;
         case ImageFetchResult::UPDATED:
             if (run.lowBatteryIcon) configManager.setBatteryReportRetries(0);  // icon is up
+            configManager.setBatteryBrownoutStrike(false);  // refreshed without browning out
             break;
         case ImageFetchResult::FAILED:
             Serial.println("Image fetch/display failed - keeping previous image on display");
