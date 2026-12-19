@@ -56,6 +56,7 @@
 // miniz's tinfl - see that header's own comment for provenance.
 #include "tinfl.h"
 #include "battery_guard.h"
+#include "tls_fallback.h"
 #include "battery_icon.h"
 #include <esp_system.h>
 #include <driver/gpio.h>
@@ -113,6 +114,7 @@ struct RtcState {
     uint32_t telemetryMagic;
     uint32_t lastWakeMs;     // millis() at deep sleep (app start to sleep; excludes the ~0.2s bootloader)
     uint32_t lastRefreshMs;  // time spent in display.refresh() that wake; 0 = no refresh
+    uint32_t lastSleepSeconds;  // how long that wake then slept (tls_fallback.h's clock); same magic
 };
 
 constexpr uint32_t RTC_TELEMETRY_MAGIC = 0x57414B45;  // "WAKE"
@@ -140,6 +142,9 @@ struct RunState {
     // Previous wake's length / refresh time (0 = unknown), from RtcState.
     uint32_t prevWakeMs = 0;
     uint32_t prevRefreshMs = 0;
+    // How long the frame slept before this wake (0 = unknown, e.g. after a
+    // power loss), from RtcState - the clock for tls_fallback.h.
+    uint32_t prevSleepSeconds = 0;
     // X-Battery-State: "critical" on the wake that latches the low-battery
     // hold (battery_guard.h), "ok" otherwise; nullptr = no battery reading.
     const char* batteryState = nullptr;
@@ -214,13 +219,28 @@ inline void closeSharedConnection() {
  * clock after a power-on or brownout. A server whose chain doesn't end at a
  * bundled root (a self-signed self-hosted Worker, a CA dropped from the
  * bundle) is refused: every request fails, and a frame that just updated
- * rolls back after 3 wakes (OtaHealth). Every TLS client in the firmware goes
- * through here - keep it that way, and never call setInsecure(): the core
+ * rolls back after 3 wakes (OtaHealth). A claimed frame whose certificate
+ * check has failed for days falls back to unverified TLS (tls_fallback.h,
+ * tlsUnverifiedThisWake()). Every TLS client in the firmware goes through
+ * here - keep it that way, and call setInsecure() nowhere else: the core
  * checks the insecure flag first, and setCACertBundle() doesn't clear it.
  */
+/** Set for the rest of a wake once /device_config has fallen back to
+ *  unverified TLS (tls_fallback.h); every later request this wake - image,
+ *  crash report, OTA - then skips the certificate check too. A wake only ever
+ *  goes verified -> unverified, never back (the next wake starts verified). */
+inline bool& tlsUnverifiedThisWake() {
+    static bool unverified = false;
+    return unverified;
+}
+
 inline bool beginRequest(HTTPClient& http, WiFiClientSecure& secureClient, ConfigManager& configManager, const String& url) {
     if (configManager.getUseHttps()) {
-        secureClient.setCACertBundle(caBundle());
+        if (tlsUnverifiedThisWake()) {
+            secureClient.setInsecure();
+        } else {
+            secureClient.setCACertBundle(caBundle());
+        }
         return http.begin(secureClient, url);
     }
     return http.begin(url);
@@ -1070,22 +1090,48 @@ inline bool syncRemoteConfigAndTime(ConfigManager& configManager, RunState& run)
     Serial.printf("Fetching device config from: %s\n", configUrl.c_str());
 
     HTTPClient& http = sharedHttpClient();
-    beginRequest(http, sharedSecureClient(), configManager, configUrl);
-    http.setTimeout(HTTP_TIMEOUT_MS);
-    addCommonHeaders(http, DEVICE_CONFIG_ENDPOINT, configManager, run.batteryVoltage, run.displayStatusToReport);
-    // Unsigned, like X-Battery-Voltage (the Worker validates the values). A
-    // forged X-Battery-State can send a spurious email and hold back offline
-    // alerts, but the Worker caps that at 14 days of silence.
-    if (run.batteryState != nullptr) http.addHeader("X-Battery-State", run.batteryState);
-    if (run.prevWakeMs > 0) {
-        http.addHeader("X-Last-Wake-Ms", String(run.prevWakeMs));
-        http.addHeader("X-Last-Refresh-Ms", String(run.prevRefreshMs));
-    }
-    // Only headers named here are readable back (see fetchAndDisplayImage()).
-    const char* configHeaderKeys[] = {"X-Response-Signature"};
-    http.collectHeaders(configHeaderKeys, 1);
+    auto sendConfigRequest = [&]() -> int {
+        beginRequest(http, sharedSecureClient(), configManager, configUrl);
+        http.setTimeout(HTTP_TIMEOUT_MS);
+        addCommonHeaders(http, DEVICE_CONFIG_ENDPOINT, configManager, run.batteryVoltage, run.displayStatusToReport);
+        // Unsigned, like X-Battery-Voltage (the Worker validates the values). A
+        // forged X-Battery-State can send a spurious email and hold back offline
+        // alerts, but the Worker caps that at 14 days of silence.
+        if (run.batteryState != nullptr) http.addHeader("X-Battery-State", run.batteryState);
+        if (run.prevWakeMs > 0) {
+            http.addHeader("X-Last-Wake-Ms", String(run.prevWakeMs));
+            http.addHeader("X-Last-Refresh-Ms", String(run.prevRefreshMs));
+        }
+        // Unsigned too: a forger can at worst raise a spurious badge/email.
+        if (tlsUnverifiedThisWake()) http.addHeader("X-TLS-Fallback", "1");
+        // Only headers named here are readable back (see fetchAndDisplayImage()).
+        const char* configHeaderKeys[] = {"X-Response-Signature"};
+        http.collectHeaders(configHeaderKeys, 1);
+        return http.GET();
+    };
 
-    int httpCode = http.GET();
+    int httpCode = sendConfigRequest();
+    // A failed certificate check (not a WiFi/DNS/timeout failure): count it,
+    // and once it has lasted long enough on a claimed frame, retry this wake
+    // without the check (tls_fallback.h).
+    if (httpCode < 0 && configManager.getUseHttps() && !tlsUnverifiedThisWake()) {
+        char tlsErrorText[1];
+        int tlsError = sharedSecureClient().lastError(tlsErrorText, sizeof(tlsErrorText));
+        if (TlsFallback::isCertificateError(tlsError)) {
+            configManager.recordTlsCertFailure(run.prevSleepSeconds);
+            Serial.printf("Server certificate check failed (mbedtls -0x%04X): %u wake(s), %lu s so far\n",
+                          static_cast<unsigned>(-tlsError), configManager.getTlsFailureCount(),
+                          static_cast<unsigned long>(configManager.getTlsFailingSeconds()));
+            if (TlsFallback::mayFallBack(configManager.getDeviceRegistered(), configManager.getTlsFailureCount(),
+                                         configManager.getTlsFailingSeconds())) {
+                Serial.println("Falling back to unverified TLS for this wake (frame is claimed; responses and firmware stay signed)");
+                http.end();
+                closeSharedConnection();
+                tlsUnverifiedThisWake() = true;
+                httpCode = sendConfigRequest();
+            }
+        }
+    }
     if (httpCode != HTTP_CODE_OK) {
         Serial.printf("Device config fetch failed, HTTP code: %d\n", httpCode);
         http.end();
@@ -1122,6 +1168,8 @@ inline bool syncRemoteConfigAndTime(ConfigManager& configManager, RunState& run)
     }
     // A successful authenticated round trip proves the signature is fine.
     configManager.clearAuthFailures();
+    // ...and, if it went through the certificate check, that the chain is fine.
+    if (!tlsUnverifiedThisWake()) configManager.clearTlsFailures();
 
     JsonDocument doc;
     DeserializationError error = deserializeJson(doc, payload);
@@ -1950,6 +1998,7 @@ inline void enterDeepSleep(uint32_t sleepSeconds, RtcState& rtc) {
     gpio_deep_sleep_hold_en();
 
     rtc.lastWakeMs = millis();
+    rtc.lastSleepSeconds = sleepSeconds;
     rtc.telemetryMagic = RTC_TELEMETRY_MAGIC;
     Serial.printf("Awake for %lu ms (refresh %lu ms)\n", static_cast<unsigned long>(rtc.lastWakeMs),
                   static_cast<unsigned long>(rtc.lastRefreshMs));
@@ -1984,10 +2033,12 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
     if (rtc.telemetryMagic == RTC_TELEMETRY_MAGIC) {
         run.prevWakeMs = rtc.lastWakeMs;
         run.prevRefreshMs = rtc.lastRefreshMs;
+        run.prevSleepSeconds = rtc.lastSleepSeconds;
     }
     rtc.telemetryMagic = 0;
     rtc.lastWakeMs = 0;
     rtc.lastRefreshMs = 0;
+    rtc.lastSleepSeconds = 0;
 
     // Read battery voltage before WiFi (ADC can be noisy during WiFi), and
     // before anything heavy: it decides what this wake may do.

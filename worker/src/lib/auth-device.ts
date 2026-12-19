@@ -50,7 +50,8 @@ export async function recordDeviceSeen(
   board: string | null,
   sharingPublicKey: string | null,
   displayStatus: string | null = null,
-  batteryState: string | null = null
+  batteryState: string | null = null,
+  tlsFallback = false
 ): Promise<void> {
   if (mac === DEFAULT_DEVICE_KEY) return; // matches Python: record_device_request no-ops for 'default'
   const now = Math.floor(Date.now() / 1000);
@@ -81,7 +82,9 @@ export async function recordDeviceSeen(
        sharing_public_key = COALESCE(sharing_public_key, ?7),
        display_status = COALESCE(?8, display_status),
        battery_state = ?9,
-       battery_critical_alerted_at = CASE WHEN ?9 IS 'critical' THEN battery_critical_alerted_at ELSE NULL END
+       battery_critical_alerted_at = CASE WHEN ?9 IS 'critical' THEN battery_critical_alerted_at ELSE NULL END,
+       tls_fallback = ?11,
+       tls_fallback_since = CASE WHEN ?11 = 1 THEN COALESCE(tls_fallback_since, ?1) ELSE NULL END
      WHERE mac = ?10`
   )
     .bind(
@@ -103,7 +106,11 @@ export async function recordDeviceSeen(
       // episode alerts again. A frame holding for a critical battery doesn't
       // check in, so the state survives exactly as long as the silence.
       batteryState,
-      mac
+      mac,
+      // X-TLS-Fallback: 1 (firmware tls_fallback.h). Overwritten by every
+      // check-in like battery_state, so a frame that verifies again clears it.
+      // Unsigned: a forger can at worst raise a spurious badge/email.
+      tlsFallback ? 1 : 0
     )
     .run();
 }

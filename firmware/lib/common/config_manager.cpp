@@ -20,6 +20,8 @@ static const char* KEY_BATTERY_HOLD = "batt_hold";
 static const char* KEY_BATTERY_REPORT_RETRIES = "batt_retry";
 static const char* KEY_BATTERY_FLOOR_REPORTED = "batt_floor";
 static const char* KEY_BATTERY_BROWNOUT_STRIKE = "batt_bo";
+static const char* KEY_TLS_FAIL_COUNT = "tls_fail_n";
+static const char* KEY_TLS_FAIL_SECONDS = "tls_fail_s";
 static const char* KEY_REQUEST_NONCE = "req_nonce";
 static const char* KEY_SHARING_PRIV = "share_priv";
 static const char* KEY_SHARING_PUB = "share_pub";
@@ -42,6 +44,8 @@ ConfigManager::ConfigManager()
       batteryReportRetries_(0),
       batteryFloorReported_(false),
       batteryBrownoutStrike_(false),
+      tlsFailCount_(0),
+      tlsFailSeconds_(0),
       requestNonce_(0),
       sharingPrivateKeyHex_(""),
       sharingPublicKeyBase64_("") {
@@ -81,6 +85,8 @@ void ConfigManager::loadFromNVS() {
     batteryReportRetries_ = prefs_.getUChar(KEY_BATTERY_REPORT_RETRIES, 0);
     batteryFloorReported_ = prefs_.getBool(KEY_BATTERY_FLOOR_REPORTED, false);
     batteryBrownoutStrike_ = prefs_.getBool(KEY_BATTERY_BROWNOUT_STRIKE, false);
+    tlsFailCount_ = prefs_.getUShort(KEY_TLS_FAIL_COUNT, 0);
+    tlsFailSeconds_ = prefs_.getUInt(KEY_TLS_FAIL_SECONDS, 0);
     requestNonce_ = prefs_.getUInt(KEY_REQUEST_NONCE, 0);
     sharingPrivateKeyHex_ = prefs_.getString(KEY_SHARING_PRIV, "");
     sharingPublicKeyBase64_ = prefs_.getString(KEY_SHARING_PUB, "");
@@ -369,6 +375,40 @@ void ConfigManager::setBatteryBrownoutStrike(bool strike) {
     batteryBrownoutStrike_ = strike;
     prefs_.begin(NVS_NAMESPACE, false);
     prefs_.putBool(KEY_BATTERY_BROWNOUT_STRIKE, strike);
+    prefs_.end();
+}
+
+uint16_t ConfigManager::getTlsFailureCount() {
+    return tlsFailCount_;
+}
+
+uint32_t ConfigManager::getTlsFailingSeconds() {
+    return tlsFailSeconds_;
+}
+
+void ConfigManager::recordTlsCertFailure(uint32_t sleptSinceLastWake) {
+    // The first failing wake starts the clock at 0: the sleep before it
+    // followed a wake that was still fine.
+    if (tlsFailCount_ > 0) {
+        uint64_t total = static_cast<uint64_t>(tlsFailSeconds_) + sleptSinceLastWake;
+        tlsFailSeconds_ = total > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<uint32_t>(total);
+    } else {
+        tlsFailSeconds_ = 0;
+    }
+    if (tlsFailCount_ < 0xFFFF) tlsFailCount_++;
+    prefs_.begin(NVS_NAMESPACE, false);
+    prefs_.putUShort(KEY_TLS_FAIL_COUNT, tlsFailCount_);
+    prefs_.putUInt(KEY_TLS_FAIL_SECONDS, tlsFailSeconds_);
+    prefs_.end();
+}
+
+void ConfigManager::clearTlsFailures() {
+    if (tlsFailCount_ == 0 && tlsFailSeconds_ == 0) return;
+    tlsFailCount_ = 0;
+    tlsFailSeconds_ = 0;
+    prefs_.begin(NVS_NAMESPACE, false);
+    prefs_.putUShort(KEY_TLS_FAIL_COUNT, 0);
+    prefs_.putUInt(KEY_TLS_FAIL_SECONDS, 0);
     prefs_.end();
 }
 

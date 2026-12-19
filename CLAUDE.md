@@ -238,11 +238,30 @@ is served (TLS 1.2, ECDHE) and repeats the ESP32's lookup; it must print OK.
 Dates aren't checked (mbedtls built without `MBEDTLS_HAVE_TIME_DATE`; the frame
 has no clock until `/device_config`). Not leaf/root pinning: Cloudflare rotates
 edge certs and may switch CA. **Risk:** if the served chain ever ends at an
-issuer not in a frame's bundle, that frame can't check in and so can't be
+issuer not in a frame's bundle, a 0.5.8 frame can't check in and so can't be
 updated - only USB recovers it. Refresh the bundle in releases now and then.
+**Fallback** (0.5.9+, `lib/common/tls_fallback.h`): a *claimed* frame whose
+`/device_config` has failed the certificate check (mbedtls X509 errors only,
+not WiFi/DNS/timeouts) on >= 3 consecutive wakes spanning >= 3 days of sleep
+(NVS `tls_fail_n`/`tls_fail_s`; each sleep's length rides in `RtcState`, a
+power loss adds nothing) retries that wake without the check
+(`tlsUnverifiedThisWake()`, used by every later request that wake) and sends
+`X-TLS-Fallback: 1`. Every wake still tries verified first, so it heals by
+itself; any verified round trip clears the counters. Never for an unclaimed
+frame: claiming and the first key report are what the check protects, while a
+claimed frame's responses are HMAC-signed, firmware ECDSA-signed and photos
+E2E-encrypted, so the downgrade exposes only request metadata. Worker:
+`0036_tls_fallback.sql` - `devices.tls_fallback` (overwritten every
+check-in), `tls_fallback_since`, and one owner email per 7 days
+(`lib/tls-fallback-email.ts`, crash-email rules); `/admin` shows a yellow
+"unverified TLS" pill. A frame in fallback usually means the bundle needs a
+refresh. e2e: `SIM_TLS=ok|cert_fail` (stubs/HTTPClient.h) emulates https over
+local http and fails checked requests; `SIM_TLS_FALLBACK_AFTER_S` replaces the
+3 days, since the simulator's RTC memory doesn't survive between runs.
+Migrate before pushing (`npm run db:migrate:remote`).
 A server whose chain doesn't end at a public root (self-signed self-hosting)
-is refused; the simulator uses libcurl's own TLS (and the e2e suite plain http),
-so none of this runs there. A newly-updated frame that can't validate rolls
+is refused (until the fallback kicks in for a claimed frame); the simulator
+uses libcurl's own TLS, so the certificate check itself never runs there. A newly-updated frame that can't validate rolls
 back to the previous firmware after 3 wakes (`OtaHealth`), and is offered the
 release again (no failed-version skip), so watch for repeated `rolled_back`
 reports.

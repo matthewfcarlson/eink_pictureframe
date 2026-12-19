@@ -1351,6 +1351,13 @@ function renderDevicesTable(devices: any[]) {
         escapeHtml(String(d.display_status)) + "). Check the display cable." +
         (d.alerts_muted ? " (alerts muted)" : "") + '">display?</span>'
       : "";
+    // Firmware tls_fallback.h: the frame couldn't verify our certificate for
+    // days and is checking in without the check (still signed + encrypted).
+    const tlsFallback = d.tls_fallback
+      ? ' <span class="pill yellow" title="This frame couldn\'t verify the server\'s TLS certificate for several days' +
+        (d.tls_fallback_since ? " (since " + escapeHtml(new Date(d.tls_fallback_since * 1000).toLocaleDateString()) + ")" : "") +
+        ' and is connecting without checking it. Responses and firmware stay signed and photos stay encrypted. A firmware update usually fixes it.">unverified TLS</span>'
+      : "";
     const firmware = d.running_firmware_version
       ? escapeHtml(d.running_firmware_version)
       : '<span class="hint">unknown</span>';
@@ -1368,7 +1375,7 @@ function renderDevicesTable(devices: any[]) {
       "<td>" + board + "</td>" +
       "<td>" + currentImage + "</td>" +
       "<td>" + firmware + "</td>" +
-      "<td>" + lastSeen + overdue + batteryCritical + displayFault + "</td>" +
+      "<td>" + lastSeen + overdue + batteryCritical + displayFault + tlsFallback + "</td>" +
       '<td><button class="battery-link" title="Battery &amp; refresh history" onclick="openBatteryModal(' + jsArg(d.mac) + ', ' + jsArg(d.label || "") + ')">' + battery + "</button></td>" +
       '<td><button class="ghost sm" onclick="openBucketModal(' + jsArg(d.mac) + ')">Manage</button></td>' +
       '<td><button class="ghost sm" onclick="openScheduleModal(' + jsArg(d.mac) + ')">Manage</button></td>' +

@@ -143,6 +143,14 @@ public:
     bool getBatteryBrownoutStrike();
     void setBatteryBrownoutStrike(bool strike);
 
+    // Consecutive wakes whose /device_config failed the TLS certificate check,
+    // and the time slept since the first of them (tls_fallback.h). Cleared by
+    // any verified round trip.
+    uint16_t getTlsFailureCount();
+    uint32_t getTlsFailingSeconds();
+    void recordTlsCertFailure(uint32_t sleptSinceLastWake);
+    void clearTlsFailures();
+
     // This device's own P-256 keypair for encrypted-bucket key-wrapping (see
     // root CLAUDE.md's encrypted-buckets plan and device_app.h's
     // ensureSharingKeyPair()/unwrapBucketKey()). Generated once and never
@@ -179,6 +187,8 @@ private:
     uint8_t batteryReportRetries_;
     bool batteryFloorReported_;
     bool batteryBrownoutStrike_;
+    uint16_t tlsFailCount_;
+    uint32_t tlsFailSeconds_;
     uint32_t requestNonce_;
     String sharingPrivateKeyHex_;
     String sharingPublicKeyBase64_;

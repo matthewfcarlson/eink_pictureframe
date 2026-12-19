@@ -1843,6 +1843,15 @@ paths:
             overwrites the stored state; absent or unknown values store none,
             ending a critical episode.
           schema: { type: string, enum: [ok, critical] }
+        - name: X-TLS-Fallback
+          in: header
+          description: >
+            `1` when the frame (firmware 0.5.9+, tls_fallback.h) couldn't verify
+            this server's TLS certificate for about 3 days and made this request
+            without the check. Stored in devices.tls_fallback (every check-in
+            overwrites it; absent = 0), shown in /admin as "unverified TLS", and
+            emails the owner at most once per 7 days. Unsigned.
+          schema: { type: string, enum: ["1"] }
         - name: X-Last-Wake-Ms
           in: header
           description: >

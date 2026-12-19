@@ -43,8 +43,8 @@ public:
     // /device_config and /image_packed (sharedHttpClient()), so headers from
     // the previous request must not carry over - same as the real core,
     // whose begin() clears them.
-    bool begin(const char *url)                    { url_ = url; requestHeaders_.clear(); return true; }
-    bool begin(WiFiClientSecure &, const char *url) { return begin(url); }
+    bool begin(const char *url)                    { url_ = url; requestHeaders_.clear(); secure_ = nullptr; return true; }
+    bool begin(WiFiClientSecure &c, const char *url) { begin(url); secure_ = &c; return true; }
     bool begin(const String &url)                    { return begin(url.c_str()); }
     bool begin(WiFiClientSecure &c, const String &url) { return begin(c, url.c_str()); }
 
@@ -87,6 +87,7 @@ public:
 
 private:
     std::string url_;
+    WiFiClientSecure *secure_ = nullptr;
     uint32_t timeoutMs_ = 30000;
     std::vector<std::string> requestHeaders_;
     std::vector<uint8_t> body_;
@@ -125,13 +126,29 @@ private:
         body_.clear();
         responseHeaders_.clear();
 
+        // e2e-only TLS emulation (local wrangler dev only speaks http):
+        // SIM_TLS=ok|cert_fail sends https:// URLs over plain http, and
+        // cert_fail makes every request that still validates certificates fail
+        // the way mbedtls does when the chain doesn't verify
+        // (MBEDTLS_ERR_X509_FATAL_ERROR), so device_app.h's fallback
+        // (tls_fallback.h) can be driven end to end.
+        std::string url = url_;
+        if (const char *tls = getenv("SIM_TLS")) {
+            if (secure_ && strcmp(tls, "cert_fail") == 0 && !secure_->insecure) {
+                secure_->lastErr = -0x3000;
+                return -1;  // HTTPC_ERROR_CONNECTION_REFUSED, as the core reports a failed connect
+            }
+            if (secure_) secure_->lastErr = 0;
+            if (url.rfind("https://", 0) == 0) url = "http://" + url.substr(8);
+        }
+
         CURL *curl = curl_easy_init();
         if (!curl) return -1;
 
         struct curl_slist *headers = nullptr;
         for (auto &h : requestHeaders_) headers = curl_slist_append(headers, h.c_str());
 
-        curl_easy_setopt(curl, CURLOPT_URL, url_.c_str());
+        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
         curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, (long)timeoutMs_);
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);

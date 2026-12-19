@@ -381,6 +381,57 @@ describe("simulator e2e: one bucket serves both EE02 and EE04 devices", () => {
     const resumedDevice = (await admin.getDevices()).find((d) => d.mac === ee02Claim.mac)!;
     expect(resumedDevice.health.battery_critical).toBe(false);
 
+    // 7c. TLS certificate fallback (firmware tls_fallback.h). SIM_TLS emulates
+    //     https over local http; cert_fail fails every request that still checks
+    //     the certificate, like mbedtls does when the chain doesn't verify.
+    //     SIM_TLS_FALLBACK_AFTER_S=0 stands in for the 3 days of sleep (the
+    //     simulator's RTC memory doesn't survive between runs), leaving the
+    //     3-failing-wakes minimum to exercise.
+    const httpsServer = wrangler.baseUrl.replace(/^http:/, "https:");
+    const CERT_FAIL = { SIM_TLS: "cert_fail", SIM_TLS_FALLBACK_AFTER_S: "0", SIM_ADC_RAW: "2290" };
+    for (const n of [1, 2]) {
+      const failing = runSimulatorOnce({
+        board: "ee02",
+        server: httpsServer,
+        exportPath: path.join(workDir, `ee02-boot9-tls-fail-${n}.jpg`),
+        env: CERT_FAIL,
+      });
+      expect(failing.stdout).toContain(`Server certificate check failed (mbedtls -0x3000): ${n} wake(s)`);
+      expect(failing.stdout, "no fallback before the third failing wake").not.toContain("Falling back to unverified TLS");
+      expect(failing.stdout).not.toContain("X-Image-Hash=");
+    }
+    const fallback = runSimulatorOnce({
+      board: "ee02",
+      server: httpsServer,
+      exportPath: path.join(workDir, "ee02-boot9-tls-fallback.jpg"),
+      env: CERT_FAIL,
+    });
+    expect(fallback.stdout).toContain("3 wake(s)");
+    expect(fallback.stdout).toContain("Falling back to unverified TLS");
+    expect(fallback.stdout).toContain("Clock synchronized from server epoch");
+    const fallbackDevice = (await admin.getDevices()).find((d) => d.mac === ee02Claim.mac)! as { tls_fallback?: boolean };
+    expect(fallbackDevice.tls_fallback, "/admin shows the frame is on unverified TLS").toBe(true);
+    //     A verified check-in (the chain is fixed) clears it on both sides.
+    const verifiedAgain = runSimulatorOnce({
+      board: "ee02",
+      server: httpsServer,
+      exportPath: path.join(workDir, "ee02-boot9-tls-verified.jpg"),
+      env: { SIM_TLS: "ok", SIM_ADC_RAW: "2290" },
+    });
+    expect(verifiedAgain.stdout).not.toContain("certificate check failed");
+    expect(verifiedAgain.stdout).toContain("Clock synchronized from server epoch");
+    const verifiedDevice = (await admin.getDevices()).find((d) => d.mac === ee02Claim.mac)! as { tls_fallback?: boolean };
+    expect(verifiedDevice.tls_fallback).toBe(false);
+    //     And the counter restarted: one new failure doesn't fall back.
+    const failsAgain = runSimulatorOnce({
+      board: "ee02",
+      server: httpsServer,
+      exportPath: path.join(workDir, "ee02-boot9-tls-fail-again.jpg"),
+      env: CERT_FAIL,
+    });
+    expect(failsAgain.stdout).toContain("1 wake(s)");
+    expect(failsAgain.stdout).not.toContain("Falling back to unverified TLS");
+
     // 8. Deleting the bucket must actually succeed - a bucket with an image
     //    that has variant rows for both boards (migrations/
     //    0019_image_board_variants.sql) previously tripped a FOREIGN KEY

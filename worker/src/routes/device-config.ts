@@ -11,6 +11,7 @@ import { getBucketKeysForDevice } from "../lib/bucket-keys";
 import { isValidFirmwareVersion, isValidMac, isValidP256PublicKeyB64 } from "../lib/validate";
 import { parseWakeTelemetry, recordBatterySample } from "../lib/battery-history";
 import { checkRateLimit, rateLimitedResponse, RATE_LIMITS } from "../lib/rate-limit";
+import { notifyTlsFallback } from "../lib/tls-fallback-email";
 
 /**
  * GET /device_config — contract-critical (firmware/lib/common/device_app.h's
@@ -67,6 +68,9 @@ export function registerDeviceConfigRoute(app: Hono<{ Bindings: Env }>) {
     // alerts, but only for CRITICAL_HOLD_MAX_SECONDS of silence.
     const reportedBatteryState = parseBatteryState(c.req.header("X-Battery-State"));
     // How long the frame's previous wake took (power telemetry, battery modal).
+    // "1" when the frame couldn't verify our TLS certificate for days and fell
+    // back to unverified TLS (firmware tls_fallback.h). Unsigned, like the rest.
+    const tlsFallback = c.req.header("X-TLS-Fallback") === "1";
     const wakeTelemetry = parseWakeTelemetry(c.req.header("X-Last-Wake-Ms"), c.req.header("X-Last-Refresh-Ms"));
     const ip = c.req.header("CF-Connecting-IP") ?? null;
 
@@ -114,9 +118,13 @@ export function registerDeviceConfigRoute(app: Hono<{ Bindings: Env }>) {
           reportedBoard,
           reportedSharingPublicKey,
           reportedDisplayStatus,
-          reportedBatteryState
+          reportedBatteryState,
+          tlsFallback
         )
       );
+      if (tlsFallback && deviceKey !== DEFAULT_DEVICE_KEY) {
+        c.executionCtx.waitUntil(notifyTlsFallback(c.env, mac, Math.floor(Date.now() / 1000)));
+      }
     }
 
     const { config, source } = await resolveScheduleConfig(c.env, deviceKey);

@@ -181,7 +181,8 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
       `SELECT mac, label, created_at, last_seen_at, last_seen_ip, last_battery_voltage, last_battery_at,
               running_firmware_version, board, sharing_public_key,
               alerts_muted, offline_alerted_at, low_battery_alerted_at,
-              display_status, display_alerted_at, battery_state
+              display_status, display_alerted_at, battery_state,
+              tls_fallback, tls_fallback_since
        FROM devices WHERE user_id = ?`
     )
       .bind(c.var.user.id)
@@ -228,6 +229,7 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
       rows.results.map(async ({ offline_alerted_at, low_battery_alerted_at, display_alerted_at, alerts_muted, ...row }) => ({
         ...row,
         alerts_muted: !!alerts_muted,
+        tls_fallback: !!row.tls_fallback,
         // Same evaluation the hourly alert check runs (lib/health-check.ts), so the
         // dashboard's "overdue"/"low" badges always agree with what gets alerted.
         health: toHealthJson(evaluateDeviceHealth(
