@@ -1141,7 +1141,11 @@ inline bool syncRemoteConfigAndTime(ConfigManager& configManager, RunState& run)
         // Any other failure (network error, timeout, 5xx) says nothing about
         // whether the signature itself is right, so leave the counter alone -
         // see AUTH_FAILURE_CONFIG_MODE_THRESHOLD's comment in config_manager.h.
-        if (httpCode == 401) {
+        // Not over unverified TLS (tls_fallback.h), though: then anyone on the
+        // path could answer, and three of these would reset the frame into
+        // config mode with its secret back on BLE. A frame really removed from
+        // its account waits until it can verify the server again.
+        if (httpCode == 401 && !tlsUnverifiedThisWake()) {
             configManager.recordAuthFailure();
         }
         return false;
@@ -1163,7 +1167,12 @@ inline bool syncRemoteConfigAndTime(ConfigManager& configManager, RunState& run)
         // so a frame that really was removed falls back to config mode after a
         // few wakes (AUTH_FAILURE_CONFIG_MODE_THRESHOLD) instead of being stuck.
         Serial.println("Device config is unsigned or its signature is invalid - ignoring it");
-        configManager.recordAuthFailure();
+        if (tlsUnverifiedThisWake()) {
+            // See the 401 case above: unverified answers never count.
+            Serial.println("Not counted as an auth failure (unverified TLS this wake)");
+        } else {
+            configManager.recordAuthFailure();
+        }
         return false;
     }
     // A successful authenticated round trip proves the signature is fine.
@@ -2035,6 +2044,11 @@ NormalModeResult runNormalMode(DisplayT& display, ConfigManager& configManager, 
         run.prevRefreshMs = rtc.lastRefreshMs;
         run.prevSleepSeconds = rtc.lastSleepSeconds;
     }
+#if !defined(ESP_PLATFORM)
+    // Simulator only: its RTC memory doesn't survive between runs, so the e2e
+    // suite says how long the "previous sleep" was (tls_fallback.h's clock).
+    if (const char* s = getenv("SIM_PREV_SLEEP_S")) run.prevSleepSeconds = static_cast<uint32_t>(strtoul(s, nullptr, 10));
+#endif
     rtc.telemetryMagic = 0;
     rtc.lastWakeMs = 0;
     rtc.lastRefreshMs = 0;

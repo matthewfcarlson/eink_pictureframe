@@ -256,8 +256,14 @@ check-in), `tls_fallback_since`, and one owner email per 7 days
 (`lib/tls-fallback-email.ts`, crash-email rules); `/admin` shows a yellow
 "unverified TLS" pill. A frame in fallback usually means the bundle needs a
 refresh. e2e: `SIM_TLS=ok|cert_fail` (stubs/HTTPClient.h) emulates https over
-local http and fails checked requests; `SIM_TLS_FALLBACK_AFTER_S` replaces the
-3 days, since the simulator's RTC memory doesn't survive between runs.
+local http and fails checked requests; `SIM_PREV_SLEEP_S` fakes the previous
+sleep's length, since the simulator's RTC memory doesn't survive between runs.
+While unverified, a 401 or unsigned `/device_config` is never counted toward
+the 3-strikes "removed from account" reset (`recordAuthFailure`) - anyone on
+the path could otherwise send a claimed frame back to config mode with its
+secret on BLE; a really-removed frame waits until it can verify again. (The
+simulator Makefile now rebuilds on `lib/common/*.h` changes - it used to
+silently test a stale binary after a header-only edit.)
 Migrate before pushing (`npm run db:migrate:remote`).
 A server whose chain doesn't end at a public root (self-signed self-hosting)
 is refused (until the fallback kicks in for a claimed frame); the simulator

@@ -80,7 +80,7 @@ SRCS = main_native.cpp \
 
 all: sim-$(BOARD)
 
-sim-$(BOARD): $(SRCS) $(wildcard stubs/*.h) $(wildcard stubs/mbedtls/*.h) gatt_bridge.h display_render.h
+sim-$(BOARD): $(SRCS) $(wildcard stubs/*.h) $(wildcard stubs/mbedtls/*.h) $(wildcard ../lib/common/*.h) $(wildcard ../src/*/*.h) gatt_bridge.h display_render.h
 	$(CXX) $(CXXFLAGS) $(BOARD_DEFINES) $(SRCS) -o $@ $(LDFLAGS)
 
 run-$(BOARD): sim-$(BOARD)

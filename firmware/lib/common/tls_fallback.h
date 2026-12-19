@@ -2,7 +2,6 @@
 #define TLS_FALLBACK_H
 
 #include <stdint.h>
-#include <stdlib.h>
 
 /**
  * When a claimed frame may stop validating the server's TLS certificate.
@@ -23,7 +22,10 @@
  *   check matters most when the device secret is sent (claiming) and the first
  *   key report. After that, responses are HMAC-signed with the device secret,
  *   firmware is ECDSA-signed and photos are end-to-end encrypted, so unverified
- *   TLS exposes only request metadata.
+ *   TLS exposes only request metadata - as long as nothing acts on an unsigned
+ *   answer: syncRemoteConfigAndTime() never counts a 401 or unsigned config
+ *   toward the "removed from account" reset while unverified (anyone on the
+ *   path could otherwise send the frame back to config mode, secret and all).
  * - Every wake still tries a verified connection first and only retries
  *   unverified after a certificate failure, so frames heal by themselves once
  *   the chain (or a bundle update, which still installs - it's signed) fixes it.
@@ -43,17 +45,8 @@ inline bool isCertificateError(int mbedtlsError) {
     return mbedtlsError <= -0x2080 && mbedtlsError >= -0x3000;
 }
 
-/** The threshold, overridable only in the simulator (whose RTC memory doesn't
- *  survive between runs, so it can't accumulate slept time). */
-inline uint32_t fallbackAfterSeconds() {
-#if !defined(ESP_PLATFORM)
-    if (const char* s = getenv("SIM_TLS_FALLBACK_AFTER_S")) return static_cast<uint32_t>(strtoul(s, nullptr, 10));
-#endif
-    return FALLBACK_AFTER_SECONDS;
-}
-
 inline bool mayFallBack(bool registered, uint16_t failures, uint32_t failingSeconds) {
-    return registered && failures >= FALLBACK_MIN_FAILURES && failingSeconds >= fallbackAfterSeconds();
+    return registered && failures >= FALLBACK_MIN_FAILURES && failingSeconds >= FALLBACK_AFTER_SECONDS;
 }
 
 }  // namespace TlsFallback

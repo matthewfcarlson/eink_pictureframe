@@ -156,6 +156,19 @@ describe("simulator e2e: one bucket serves both EE02 and EE04 devices", () => {
     //    in fetchAndDisplayImage()).
     const ee02Claim = await bootUnclaimed("ee02", "boot1-registration");
     const ee04Claim = await bootUnclaimed("ee04", "boot1-registration");
+    //    An unclaimed frame never falls back to unverified TLS, however long its
+    //    certificate check fails: claiming is what the check protects (the
+    //    device secret travels then). Its next good check-in clears the count.
+    for (const n of [1, 2, 3, 4]) {
+      const unclaimedFail = runSimulatorOnce({
+        board: "ee04",
+        server: wrangler.baseUrl.replace(/^http:/, "https:"),
+        exportPath: path.join(workDir, `ee04-boot1-tls-fail-${n}.jpg`),
+        env: { SIM_TLS: "cert_fail", SIM_PREV_SLEEP_S: String(3 * 24 * 3600) },
+      });
+      expect(unclaimedFail.stdout).toContain(`${n} wake(s)`);
+      expect(unclaimedFail.stdout, "unclaimed frames never fall back").not.toContain("Falling back to unverified TLS");
+    }
 
     // 2. Create an admin account through a real WebAuthn ceremony (the only
     //    way in - see auth-passkey.ts) and claim both devices by their
@@ -384,29 +397,28 @@ describe("simulator e2e: one bucket serves both EE02 and EE04 devices", () => {
     // 7c. TLS certificate fallback (firmware tls_fallback.h). SIM_TLS emulates
     //     https over local http; cert_fail fails every request that still checks
     //     the certificate, like mbedtls does when the chain doesn't verify.
-    //     SIM_TLS_FALLBACK_AFTER_S=0 stands in for the 3 days of sleep (the
-    //     simulator's RTC memory doesn't survive between runs), leaving the
-    //     3-failing-wakes minimum to exercise.
+    //     SIM_PREV_SLEEP_S says how long the "previous sleep" was (the
+    //     simulator's RTC memory doesn't survive between runs); the real
+    //     3-day threshold applies.
     const httpsServer = wrangler.baseUrl.replace(/^http:/, "https:");
-    const CERT_FAIL = { SIM_TLS: "cert_fail", SIM_TLS_FALLBACK_AFTER_S: "0", SIM_ADC_RAW: "2290" };
-    for (const n of [1, 2]) {
-      const failing = runSimulatorOnce({
-        board: "ee02",
+    const certFailBoot = (label: string, prevSleepSeconds: number, board: SimBoard = "ee02") =>
+      runSimulatorOnce({
+        board,
         server: httpsServer,
-        exportPath: path.join(workDir, `ee02-boot9-tls-fail-${n}.jpg`),
-        env: CERT_FAIL,
+        exportPath: path.join(workDir, `${board}-${label}.jpg`),
+        env: { SIM_TLS: "cert_fail", SIM_PREV_SLEEP_S: String(prevSleepSeconds), SIM_ADC_RAW: "2290" },
       });
+    //     Three failing wakes an hour apart: past the 3-wake minimum, but only
+    //     2h of sleep since the first - no fallback.
+    for (const n of [1, 2, 3]) {
+      const failing = certFailBoot(`boot9-tls-fail-${n}`, 3600);
       expect(failing.stdout).toContain(`Server certificate check failed (mbedtls -0x3000): ${n} wake(s)`);
-      expect(failing.stdout, "no fallback before the third failing wake").not.toContain("Falling back to unverified TLS");
+      expect(failing.stdout, "no fallback before 3 days").not.toContain("Falling back to unverified TLS");
       expect(failing.stdout).not.toContain("X-Image-Hash=");
     }
-    const fallback = runSimulatorOnce({
-      board: "ee02",
-      server: httpsServer,
-      exportPath: path.join(workDir, "ee02-boot9-tls-fallback.jpg"),
-      env: CERT_FAIL,
-    });
-    expect(fallback.stdout).toContain("3 wake(s)");
+    //     The fourth comes 3 days later: falls back, checks in, flagged in /admin.
+    const fallback = certFailBoot("boot9-tls-fallback", 3 * 24 * 3600);
+    expect(fallback.stdout).toContain("4 wake(s), 266400 s so far");
     expect(fallback.stdout).toContain("Falling back to unverified TLS");
     expect(fallback.stdout).toContain("Clock synchronized from server epoch");
     const fallbackDevice = (await admin.getDevices()).find((d) => d.mac === ee02Claim.mac)! as { tls_fallback?: boolean };
@@ -422,14 +434,9 @@ describe("simulator e2e: one bucket serves both EE02 and EE04 devices", () => {
     expect(verifiedAgain.stdout).toContain("Clock synchronized from server epoch");
     const verifiedDevice = (await admin.getDevices()).find((d) => d.mac === ee02Claim.mac)! as { tls_fallback?: boolean };
     expect(verifiedDevice.tls_fallback).toBe(false);
-    //     And the counter restarted: one new failure doesn't fall back.
-    const failsAgain = runSimulatorOnce({
-      board: "ee02",
-      server: httpsServer,
-      exportPath: path.join(workDir, "ee02-boot9-tls-fail-again.jpg"),
-      env: CERT_FAIL,
-    });
-    expect(failsAgain.stdout).toContain("1 wake(s)");
+    //     And the count restarted: a new failure, even days later, starts at 1.
+    const failsAgain = certFailBoot("boot9-tls-fail-again", 3 * 24 * 3600);
+    expect(failsAgain.stdout).toContain("1 wake(s), 0 s so far");
     expect(failsAgain.stdout).not.toContain("Falling back to unverified TLS");
 
     // 8. Deleting the bucket must actually succeed - a bucket with an image
@@ -449,6 +456,17 @@ describe("simulator e2e: one bucket serves both EE02 and EE04 devices", () => {
     //    its secret). Three such wakes in a row send it back to config mode,
     //    where /provision (BLE) can claim it again.
     await admin.deleteDevice(ee04Claim.mac);
+    //    ...but never on unverified TLS (tls_fallback.h): anyone on the path
+    //    could send those unsigned answers. Fallback wakes after the removal
+    //    (4 failing wakes 3 days apart) must not count toward the reset - the
+    //    three verified wakes below still take exactly three.
+    for (const n of [1, 2, 3, 4]) {
+      const wake = certFailBoot(`removed-tls-wake${n}`, 3 * 24 * 3600, "ee04");
+      if (n >= 3) {
+        expect(wake.stdout).toContain("Falling back to unverified TLS");
+        expect(wake.stdout).toContain("Not counted as an auth failure (unverified TLS this wake)");
+      }
+    }
     const removedWakes = [1, 2].map((i) =>
       runSimulatorOnce({ board: "ee04", server: wrangler.baseUrl, exportPath: path.join(workDir, `ee04-removed-wake${i}.jpg`) }).stdout
     );
