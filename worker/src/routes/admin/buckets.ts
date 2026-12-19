@@ -19,6 +19,7 @@ import {
   isValidRawAesKeyB64,
   validateLabel,
 } from "../../lib/validate";
+import { parseStoredDateWindows, validateDateWindows, type DateWindow } from "../../lib/date-windows";
 
 /**
  * Builds the admin join-bucket URL using the incoming request's own origin —
@@ -90,7 +91,7 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
 
   app.get("/admin/buckets", requireAdmin, async (c) => {
     const rows = await c.env.DB.prepare(
-      `SELECT id, owner_id, label, created_at, key_version, is_public, public_key_raw FROM buckets
+      `SELECT id, owner_id, label, created_at, key_version, is_public, public_key_raw, date_windows FROM buckets
        WHERE owner_id = ?1 OR id IN (SELECT bucket_id FROM bucket_shares WHERE user_id = ?1)
           OR is_public = 1
        ORDER BY created_at ASC`
@@ -104,6 +105,7 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
         key_version: number;
         is_public: number;
         public_key_raw: string | null;
+        date_windows: string | null;
       }>();
 
     // Each bucket's caller-specific wrapped key AT THE BUCKET'S CURRENT
@@ -132,6 +134,8 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
           is_public: row.is_public === 1,
           key,
           public_key_raw: !key && row.is_public === 1 ? row.public_key_raw : null,
+          // Date-bound bucket windows (migrations/0037_bucket_date_windows.sql); [] = shown all year.
+          date_windows: parseStoredDateWindows(row.date_windows),
         };
       })
     );
@@ -144,19 +148,28 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
   // bucket's raw key via its own wrapped copy at this point, so turning a
   // bucket public just means also uploading that raw key here. At least one
   // of `label`/`is_public` must be present; either can be sent alone.
+  // `date_windows` (owner-only, like rename) replaces the bucket's yearly date
+  // windows (lib/date-windows.ts); `[]` or null clears them. Validated before
+  // anything is written.
   app.patch("/admin/buckets/:id", requireAdmin, async (c) => {
     const id = c.req.param("id");
     if (!id) return c.json({ error: "id is required" }, 400);
 
     const body = await c.req
-      .json<{ label?: string; is_public?: boolean; public_key_raw?: string }>()
+      .json<{ label?: string; is_public?: boolean; public_key_raw?: string; date_windows?: unknown }>()
       .catch(() => ({}) as never);
     const label = body.label === undefined ? undefined : validateLabel(body.label, MAX_BUCKET_LABEL);
     if (body.label !== undefined && !label) {
       return c.json({ error: `label must not be blank and must be at most ${MAX_BUCKET_LABEL} characters` }, 400);
     }
-    if (label === undefined && body.is_public === undefined) {
-      return c.json({ error: "label or is_public is required" }, 400);
+    let dateWindows: DateWindow[] | undefined;
+    if (body.date_windows !== undefined) {
+      const parsed = validateDateWindows(body.date_windows);
+      if ("error" in parsed) return c.json({ error: parsed.error }, 400);
+      dateWindows = parsed.windows;
+    }
+    if (label === undefined && body.is_public === undefined && dateWindows === undefined) {
+      return c.json({ error: "label, is_public or date_windows is required" }, 400);
     }
 
     const bucket = await c.env.DB.prepare("SELECT owner_id FROM buckets WHERE id = ?")
@@ -164,9 +177,24 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
       .first<{ owner_id: string | null }>();
     if (!bucket) return c.json({ error: "Not found" }, 404);
     if (bucket.owner_id !== c.var.user.id) return c.json({ error: "Forbidden" }, 403);
+    // is_public's checks up front too, so a rejected request writes nothing.
+    if (body.is_public !== undefined) {
+      if (!c.var.user.is_superuser) return c.json({ error: "Forbidden: only a superuser may make a bucket public" }, 403);
+      if (body.is_public && !isValidRawAesKeyB64(body.public_key_raw)) {
+        return c.json({ error: "public_key_raw must be base64 of the bucket's raw 32-byte AES-256 key (44 chars)" }, 400);
+      }
+    }
 
     if (label !== undefined) {
       await c.env.DB.prepare("UPDATE buckets SET label = ? WHERE id = ?").bind(label, id).run();
+    }
+
+    if (dateWindows !== undefined) {
+      await c.env.DB.prepare("UPDATE buckets SET date_windows = ? WHERE id = ?")
+        .bind(dateWindows.length > 0 ? JSON.stringify(dateWindows) : null, id)
+        .run();
+      // Every subscribed frame's cached snapshot embeds the windows.
+      await invalidateRotationCacheForBucketConsumers(c.env, id);
     }
 
     let isPublic: boolean | undefined;
@@ -211,7 +239,7 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
       }
     }
 
-    return c.json({ id, label: label ?? undefined, is_public: isPublic });
+    return c.json({ id, label: label ?? undefined, is_public: isPublic, date_windows: dateWindows });
   });
 
   app.delete("/admin/buckets/:id", requireAdmin, async (c) => {

@@ -58,6 +58,19 @@ components:
         nonce: { type: string, description: base64, 12 bytes }
         ciphertext: { type: string, description: base64 }
       required: [ephemeral_pub, nonce, ciphertext]
+    DateWindow:
+      type: object
+      description: >-
+        A yearly-recurring, inclusive month/day range (no year) — see
+        migrations/0037_bucket_date_windows.sql and lib/date-windows.ts. A
+        start after the end wraps the year end (Dec 31 – Jan 1). Feb 29 is
+        allowed; length is not capped (Nov 1 – Nov 30 is "all of November").
+      properties:
+        start_month: { type: integer, minimum: 1, maximum: 12 }
+        start_day: { type: integer, minimum: 1, maximum: 31, description: At most the month's length (Feb 29). }
+        end_month: { type: integer, minimum: 1, maximum: 12 }
+        end_day: { type: integer, minimum: 1, maximum: 31, description: At most the month's length (Feb 29). }
+      required: [start_month, start_day, end_month, end_day]
     Bucket:
       type: object
       properties:
@@ -110,6 +123,18 @@ components:
             true, and even then ONLY surfaced to a caller who has no personal
             `key` for this bucket (an owner or collaborator always uses their
             own `key` instead, even on a bucket that's also public).
+        date_windows:
+          type: array
+          maxItems: 12
+          items: { $ref: '#/components/schemas/DateWindow' }
+          description: >-
+            Date-bound bucket windows; empty = shown all year. Outside all
+            of them the bucket contributes no images to rotation. While any
+            is active (by the frame's local date: its schedule's
+            timezone_offset_minutes, else UTC) the bucket takes over: a frame
+            subscribed to an active date-bound bucket draws only from its
+            active date-bound buckets, falling back to its normal buckets if
+            those have no image for its board.
     Image:
       type: object
       properties:
@@ -749,9 +774,12 @@ paths:
 
   /admin/buckets/{id}:
     patch:
-      summary: Rename a bucket and/or toggle its public flag (owner only)
+      summary: Rename a bucket, toggle its public flag and/or set its date windows (owner only)
       description: >-
-        At least one of label/is_public must be present. Setting is_public
+        At least one of label/is_public/date_windows must be present, and the
+        whole request is validated before anything is written. date_windows
+        replaces the bucket's windows ([] or null clears them) and busts the
+        cached rotation of every frame subscribed to it. Setting is_public
         requires the caller to be a superuser, same as creating a public
         bucket — this is how an owner makes an EXISTING bucket public (their
         browser already holds the raw key via its own wrapped copy, so it
@@ -771,9 +799,14 @@ paths:
                 public_key_raw:
                   type: string
                   description: The bucket's raw key, base64 (44 chars — 32 bytes). Required when setting is_public to true.
+                date_windows:
+                  type: array
+                  nullable: true
+                  maxItems: 12
+                  items: { $ref: '#/components/schemas/DateWindow' }
       responses:
         '200': { description: OK }
-        '400': { description: Neither label nor is_public was given, or public_key_raw was missing while setting is_public true }
+        '400': { description: None of label/is_public/date_windows was given, a date window was invalid (bad month/day, more than 12), or public_key_raw was missing while setting is_public true }
         '403': { description: Not the owner, or is_public was set but the caller isn't a superuser }
         '404': { description: Not found }
     delete:

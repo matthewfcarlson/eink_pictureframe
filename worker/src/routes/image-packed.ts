@@ -4,7 +4,7 @@ import { normalizeMac } from "../lib/mac";
 import { resolveDeviceKey } from "../lib/auth-device";
 import { RESPONSE_SIGNATURE_HEADER, sha256Hex, signImageResponse } from "../lib/response-signature";
 import { verifyDeviceSignature } from "../lib/device-signature";
-import { getRotationSnapshot, markServed, peekPendingImage } from "../lib/rotation";
+import { deviceLocalDate, getRotationSnapshot, markServed, peekPendingImage } from "../lib/rotation";
 import { getImageVariant, getPackedImage } from "../lib/image-store";
 import { renderNoBucketBuffer, renderRegistrationBuffer } from "../lib/qr-registration";
 import { assignBucketUrl, registrationUrl } from "../lib/registration-url";
@@ -87,7 +87,7 @@ export function registerImagePackedRoute(app: Hono<{ Bindings: Env }>) {
     }
 
     const snapshot = await getRotationSnapshot(c.env, deviceKey);
-    const pending = peekPendingImage(deviceKey, snapshot);
+    const pending = peekPendingImage(deviceKey, snapshot, await deviceLocalDate(c.env, deviceKey));
 
     // A bucket is never board-scoped (any mix of EE02/EE04 devices can
     // subscribe to the same one — see migrations/0019_image_board_variants.sql),

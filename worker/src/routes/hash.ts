@@ -3,7 +3,7 @@ import { DEFAULT_DEVICE_KEY, resolveImageBoard, type Env } from "../types";
 import { normalizeMac } from "../lib/mac";
 import { resolveDeviceKey } from "../lib/auth-device";
 import { verifyDeviceSignature } from "../lib/device-signature";
-import { getRotationSnapshot, peekPendingImage } from "../lib/rotation";
+import { deviceLocalDate, getRotationSnapshot, peekPendingImage } from "../lib/rotation";
 import { getImageVariant } from "../lib/image-store";
 import { renderRegistrationBuffer } from "../lib/qr-registration";
 import { registrationUrl } from "../lib/registration-url";
@@ -60,7 +60,7 @@ export function registerHashRoute(app: Hono<{ Bindings: Env }>) {
     }
 
     const snapshot = await getRotationSnapshot(c.env, deviceKey);
-    const pending = peekPendingImage(deviceKey, snapshot);
+    const pending = peekPendingImage(deviceKey, snapshot, await deviceLocalDate(c.env, deviceKey));
     if (!pending) return c.text("No image", 404);
 
     const variant = await getImageVariant(c.env, pending.id, board);

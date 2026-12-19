@@ -1,3 +1,4 @@
+import type { DateWindow } from "./lib/date-windows";
 export interface Env {
   DB: D1Database;
   KV: KVNamespace;
@@ -65,6 +66,11 @@ export interface RotationSnapshot {
   // order any more (selection is random) — just a stable order, so the seeded
   // pick is identical for /hash and the /image_packed that follows it.
   images: ImageMeta[];
+  // Date-bound buckets (migrations/0037_bucket_date_windows.sql): bucket id ->
+  // its windows, only for subscribed buckets that have any. Unfiltered by date
+  // — rotation.ts's effectivePool decides at pick time. Optional because a
+  // snapshot cached by an older deploy lacks it (= no date-bound buckets).
+  bucketWindows?: Record<string, DateWindow[]>;
 }
 
 export interface ScheduleConfig {
