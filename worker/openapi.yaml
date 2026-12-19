@@ -131,10 +131,15 @@ components:
             Date-bound bucket windows; empty = shown all year. Outside all
             of them the bucket contributes no images to rotation. While any
             is active (by the frame's local date: its schedule's
-            timezone_offset_minutes, else UTC) the bucket takes over: a frame
-            subscribed to an active date-bound bucket draws only from its
-            active date-bound buckets, falling back to its normal buckets if
-            those have no image for its board.
+            timezone_offset_minutes, else UTC) see date_takeover.
+        date_takeover:
+          type: boolean
+          description: >-
+            What an active window does; ignored with no date_windows. true:
+            the bucket takes over - a frame with an active takeover bucket
+            draws only from its active takeover buckets (falling back as if
+            false when none has an image for its board). false (default): it
+            mixes in, joining the frame's normal rotation for its dates.
     Image:
       type: object
       properties:
@@ -776,10 +781,11 @@ paths:
     patch:
       summary: Rename a bucket, toggle its public flag and/or set its date windows (owner only)
       description: >-
-        At least one of label/is_public/date_windows must be present, and the
+        At least one of label/is_public/date_windows/date_takeover must be present, and the
         whole request is validated before anything is written. date_windows
-        replaces the bucket's windows ([] or null clears them) and busts the
-        cached rotation of every frame subscribed to it. Setting is_public
+        replaces the bucket's windows ([] or null clears them); date_takeover sets
+        the takeover flag. Either busts the cached rotation of every frame
+        subscribed to it. Setting is_public
         requires the caller to be a superuser, same as creating a public
         bucket — this is how an owner makes an EXISTING bucket public (their
         browser already holds the raw key via its own wrapped copy, so it
@@ -804,9 +810,10 @@ paths:
                   nullable: true
                   maxItems: 12
                   items: { $ref: '#/components/schemas/DateWindow' }
+                date_takeover: { type: boolean }
       responses:
         '200': { description: OK }
-        '400': { description: None of label/is_public/date_windows was given, a date window was invalid (bad month/day, more than 12), or public_key_raw was missing while setting is_public true }
+        '400': { description: None of label/is_public/date_windows/date_takeover was given, date_takeover wasn't a boolean, a date window was invalid (bad month/day, more than 12), or public_key_raw was missing while setting is_public true }
         '403': { description: Not the owner, or is_public was set but the caller isn't a superuser }
         '404': { description: Not found }
     delete:

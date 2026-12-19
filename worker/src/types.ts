@@ -71,6 +71,9 @@ export interface RotationSnapshot {
   // — rotation.ts's effectivePool decides at pick time. Optional because a
   // snapshot cached by an older deploy lacks it (= no date-bound buckets).
   bucketWindows?: Record<string, DateWindow[]>;
+  // Which of bucketWindows' buckets take over the frame while active
+  // (buckets.date_takeover); the rest mix into the normal rotation.
+  takeoverBucketIds?: string[];
 }
 
 export interface ScheduleConfig {

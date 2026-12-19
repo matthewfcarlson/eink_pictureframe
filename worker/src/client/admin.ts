@@ -1622,9 +1622,15 @@ function bucketDateWindows(bucket: any): DateWindow[] {
   return Array.isArray(bucket.date_windows) ? bucket.date_windows : [];
 }
 
-const DATE_WINDOW_PILL_TITLE =
-  "Only shown on these dates each year. While it's showing, this bucket takes over the frames it's assigned to " +
-  "(their other buckets pause). \"Showing now\" goes by this browser's date; each frame uses its own time zone.";
+function dateWindowPillTitle(takeover: boolean): string {
+  return (
+    "Only shown on these dates each year. " +
+    (takeover
+      ? "While it's showing, this bucket takes over the frames it's assigned to (their other buckets pause). "
+      : "While it's showing, it's mixed in with the frames' other photos. ") +
+    "\"Showing now\" goes by this browser's date; each frame uses its own time zone."
+  );
+}
 
 /** One pill per window, green while it's active today. Shown to everyone who
  *  can see the bucket, not just the owner. */
@@ -1632,14 +1638,15 @@ function dateWindowPillsHtml(bucket: any): string {
   const windows = bucketDateWindows(bucket);
   if (windows.length === 0) return "";
   const today = browserToday();
+  const takeover = !!bucket.date_takeover;
   return (
     '<div class="bucket-date-pills">' +
     windows
       .map((w) => {
         const active = isInDateWindow(today, w);
         return (
-          '<span class="pill' + (active ? " green" : "") + '" title="' + escapeHtml(DATE_WINDOW_PILL_TITLE) + '">' +
-          escapeHtml(formatDateWindow(w)) + (active ? " &middot; showing now" : "") +
+          '<span class="pill' + (active ? " green" : "") + '" title="' + escapeHtml(dateWindowPillTitle(takeover)) + '">' +
+          escapeHtml(formatDateWindow(w)) + (takeover ? " &middot; takes over" : "") + (active ? " &middot; showing now" : "") +
           "</span>"
         );
       })
@@ -1699,10 +1706,16 @@ function dateWindowsSectionHtml(bucket: any): string {
   return (
     '<h4 style="margin-top:18px;">Show on dates</h4>' +
     '<p class="hint hint-block">Limit this bucket to certain dates each year, like Dec 24 &ndash; Dec 26 or all of October. ' +
-      "Outside them it's skipped; during them it takes over every frame it's assigned to, and those frames' other buckets pause " +
-      "(unless it has no photos for that frame). Each frame goes by the time zone in its schedule, or UTC if it has none.</p>" +
+      "Outside them it's skipped. Each frame goes by the time zone in its schedule, or UTC if it has none.</p>" +
     list +
-    addForm
+    addForm +
+    '<div class="row checkbox-row" style="margin-top:10px;">' +
+      '<input type="checkbox" id="dw-to-' + id + '"' + (bucket.date_takeover ? " checked" : "") +
+        ' onchange="setDateTakeover(' + jsArg(bucket.id) + ', this.checked)">' +
+      '<label for="dw-to-' + id + '" style="margin:0;">Take over the frame during these dates</label>' +
+    "</div>" +
+    '<p class="hint">On: frames show only this bucket (and any other bucket taking over) while its dates are on, unless it has no photos for that frame. ' +
+      "Off: mixed in with your other photos.</p>"
   );
 }
 
@@ -1732,6 +1745,20 @@ async function saveDateWindows(bucketId: string, windows: DateWindow[]) {
     showMessage("app-message", "Failed to update the bucket's dates: " + err.message, "error");
   }
 }
+
+async function setDateTakeover(bucketId: string, takeover: boolean) {
+  try {
+    await apiFetch("/admin/buckets/" + encodeURIComponent(bucketId), {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ date_takeover: takeover }),
+    });
+    await renderApp();
+  } catch (err: any) {
+    showMessage("app-message", "Failed to update the bucket's dates: " + err.message, "error");
+  }
+}
+(window as any).setDateTakeover = setDateTakeover;
 
 async function addDateWindow(bucketId: string) {
   const bucket = allBucketsCache.find((b) => b.id === bucketId);

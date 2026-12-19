@@ -281,24 +281,29 @@ a bucket may carry up to 12 yearly-recurring, inclusive month/day windows
 (`buckets.date_windows`, JSON, validated server-side; NULL = shown all year),
 e.g. Dec 24 – Dec 26, all of November, or Dec 31 – Jan 1 (a start after the
 end wraps the year). No year and no length cap; Feb 29 is just a month/day pair.
-Set by the bucket's **owner** (like rename) via `PATCH /admin/buckets/:id`
-`date_windows` (`[]`/null clears), which busts every subscribed frame's
-rotation snapshot. Rules, in `rotation.ts`'s `effectivePool`: outside all its
-windows a date-bound bucket offers nothing; while any subscribed date-bound
-bucket is active *and* has an image for the frame's board, the frame draws only
-from its active date-bound buckets (normal buckets pause); otherwise only from
-its normal buckets (so an empty holiday bucket falls back, not to "no images").
-"Today" is the frame's local date from its schedule override's
+Per bucket, `buckets.date_takeover` (default 0; ignored without windows)
+picks what an active window does. Set by the bucket's **owner** (like rename)
+via `PATCH /admin/buckets/:id` `date_windows` (`[]`/null clears) /
+`date_takeover`, which busts every subscribed frame's rotation snapshot.
+Rules, in `rotation.ts`'s `effectivePool`: outside all its windows a
+date-bound bucket offers nothing. If an active *takeover* bucket has an image
+for the frame's board, the frame draws only from its active takeover buckets
+(several share; normal and mix-in buckets pause). Otherwise it draws from its
+normal buckets plus its active *mix-in* buckets, which join with the usual
+weighting/alternation rules - so an empty takeover bucket falls back, never to
+"no images". "Today" is the frame's local date from its schedule override's
 `timezone_offset_minutes`, else UTC (`deviceLocalDate`; a BLE-only schedule
-isn't reported, so those frames use UTC). The snapshot caches the windows
-*unfiltered* and the filter runs at pick time (`peekPendingImage(..., today)`),
-because the KV snapshot has no TTL; recency window, seed and bucket alternation
-all use the filtered pool. Consequences worth knowing: a frame subscribed only
-to date-bound buckets shows "no images" off-season, and an owner's windows also
-take over collaborators' and public subscribers' frames. `/admin` shows a pill
-per window (green "showing now" by the *browser's* date) and an owner-only
-"Show on dates" editor. **Deploy note:** run `npm run db:migrate:remote`
-*before* pushing - the rotation query reads the new column.
+isn't reported, so those frames use UTC); `rotationDate` skips that lookup when
+none of the frame's buckets has windows. The snapshot caches windows and
+takeover ids *unfiltered* and the filter runs at pick time
+(`peekPendingImage(..., today)`), because the KV snapshot has no TTL; recency
+window, seed and bucket alternation all use the filtered pool. Worth knowing: a
+frame subscribed only to date-bound buckets shows "no images" off-season, and an
+owner's settings also apply to collaborators' and public subscribers' frames.
+`/admin` shows a pill per window ("· takes over" when set; green "showing now"
+by the *browser's* date) and an owner-only "Show on dates" editor with the
+takeover checkbox. **Deploy note:** run `npm run db:migrate:remote` *before*
+pushing - the rotation query reads the new columns.
 
 ## Encrypted Image Buckets
 

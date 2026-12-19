@@ -7,6 +7,7 @@ import type { DateWindow } from "../../src/lib/date-windows";
 import {
   deviceLocalDate,
   effectivePool,
+  rotationDate,
   getRotationSnapshot,
   markServed,
   peekPendingImage,
@@ -74,12 +75,10 @@ function makeEnv() {
   return { env: { DB, KV } as unknown as Env, db, kv };
 }
 
-function bucket(db: DatabaseSync, id: string, windows: DateWindow[] | null = null) {
-  db.prepare("INSERT INTO buckets (id, owner_id, label, created_at, date_windows) VALUES (?, 'owner', ?, 0, ?)").run(
-    id,
-    id,
-    windows ? JSON.stringify(windows) : null
-  );
+function bucket(db: DatabaseSync, id: string, windows: DateWindow[] | null = null, takeover = false) {
+  db.prepare(
+    "INSERT INTO buckets (id, owner_id, label, created_at, date_windows, date_takeover) VALUES (?, 'owner', ?, 0, ?, ?)"
+  ).run(id, id, windows ? JSON.stringify(windows) : null, takeover ? 1 : 0);
 }
 
 function device(db: DatabaseSync, mac: string, buckets: string[], board = "ee02-13in3") {
@@ -107,8 +106,8 @@ describe("date-bound buckets in rotation", () => {
   async function setup() {
     const t = makeEnv();
     bucket(t.db, "normal");
-    bucket(t.db, "xmas", [CHRISTMAS]);
-    bucket(t.db, "thanksgiving", [NOVEMBER]);
+    bucket(t.db, "xmas", [CHRISTMAS], true);
+    bucket(t.db, "thanksgiving", [NOVEMBER], true);
     images(t.db, "normal", 20);
     images(t.db, "xmas", 3);
     images(t.db, "thanksgiving", 4);
@@ -120,6 +119,7 @@ describe("date-bound buckets in rotation", () => {
     const { snapshot } = await setup();
     expect(snapshot.images).toHaveLength(27);
     expect(snapshot.bucketWindows).toEqual({ xmas: [CHRISTMAS], thanksgiving: [NOVEMBER] });
+    expect(snapshot.takeoverBucketIds).toEqual(["thanksgiving", "xmas"]);
   });
 
   it("outside every window, date-bound buckets offer nothing", async () => {
@@ -128,7 +128,7 @@ describe("date-bound buckets in rotation", () => {
     expect(bucketsOf(effectivePool(snapshot, md(12, 27)))).toEqual(["normal"]);
   });
 
-  it("inside a window, the active date-bound buckets take over", async () => {
+  it("inside a window, active takeover buckets take over", async () => {
     const { snapshot } = await setup();
     expect(bucketsOf(effectivePool(snapshot, md(12, 25)))).toEqual(["xmas"]);
     // A whole-month window, first and last day.
@@ -137,11 +137,11 @@ describe("date-bound buckets in rotation", () => {
     expect(peekPendingImage("frame", snapshot, md(12, 25))!.sourceDeviceKey).toBe("xmas");
   });
 
-  it("two overlapping active date-bound buckets share the takeover", async () => {
+  it("two overlapping active takeover buckets share the takeover", async () => {
     const t = makeEnv();
     bucket(t.db, "normal");
-    bucket(t.db, "a", [CHRISTMAS]);
-    bucket(t.db, "b", [{ start_month: 12, start_day: 20, end_month: 1, end_day: 5 }]);
+    bucket(t.db, "a", [CHRISTMAS], true);
+    bucket(t.db, "b", [{ start_month: 12, start_day: 20, end_month: 1, end_day: 5 }], true);
     images(t.db, "normal", 5);
     images(t.db, "a", 2);
     images(t.db, "b", 2);
@@ -151,10 +151,10 @@ describe("date-bound buckets in rotation", () => {
     expect(bucketsOf(effectivePool(snapshot, md(1, 2)))).toEqual(["b"]);
   });
 
-  it("an active bucket with nothing for this board falls back to the normal buckets", async () => {
+  it("an active takeover bucket with nothing for this board falls back to the normal buckets", async () => {
     const t = makeEnv();
     bucket(t.db, "normal");
-    bucket(t.db, "xmas", [CHRISTMAS]);
+    bucket(t.db, "xmas", [CHRISTMAS], true);
     images(t.db, "normal", 5, ["ee02-7in09"]);
     images(t.db, "xmas", 3, ["ee02-13in3"]); // no ee02-7in09 variant
     device(t.db, "small", ["normal", "xmas"], "ee02-7in09");
@@ -165,7 +165,7 @@ describe("date-bound buckets in rotation", () => {
 
   it("a frame with only date-bound buckets has nothing off-season", async () => {
     const t = makeEnv();
-    bucket(t.db, "xmas", [CHRISTMAS]);
+    bucket(t.db, "xmas", [CHRISTMAS], true);
     images(t.db, "xmas", 3);
     device(t.db, "frame", ["xmas"]);
     const snapshot = await getRotationSnapshot(t.env, "frame");
@@ -196,6 +196,7 @@ describe("date-bound buckets in rotation", () => {
     const cached = JSON.parse(kv.get("rotation:frame")!) as RotationSnapshot;
     expect(cached.images).toHaveLength(27);
     expect(cached.bucketWindows).toEqual({ xmas: [CHRISTMAS], thanksgiving: [NOVEMBER] });
+    expect(cached.takeoverBucketIds).toEqual(["thanksgiving", "xmas"]);
     // After the season, back to normal photos straight away.
     expect(peekPendingImage("frame", cached, md(12, 27))!.sourceDeviceKey).toBe("normal");
   });
@@ -208,6 +209,102 @@ describe("date-bound buckets in rotation", () => {
     const reread = await getRotationSnapshot(env, "frame");
     expect(reread.bucketWindows).toEqual({});
     expect(effectivePool(reread, md(12, 25))).toHaveLength(27);
+  });
+});
+
+describe("mix-in date-bound buckets (date_takeover off)", () => {
+  async function setup() {
+    const t = makeEnv();
+    bucket(t.db, "normal");
+    bucket(t.db, "halloween", [{ start_month: 10, start_day: 1, end_month: 10, end_day: 31 }]);
+    images(t.db, "normal", 6);
+    images(t.db, "halloween", 4);
+    device(t.db, "frame", ["normal", "halloween"]);
+    return { ...t, snapshot: await getRotationSnapshot(t.env, "frame") };
+  }
+
+  it("flags without windows are ignored, and mix-in buckets aren't takeover", async () => {
+    const t = makeEnv();
+    bucket(t.db, "plain", null, true);
+    bucket(t.db, "halloween", [NOVEMBER]);
+    images(t.db, "plain", 2);
+    images(t.db, "halloween", 2);
+    device(t.db, "frame", ["plain", "halloween"]);
+    const snapshot = await getRotationSnapshot(t.env, "frame");
+    expect(snapshot.takeoverBucketIds).toEqual([]);
+    expect(bucketsOf(effectivePool(snapshot, md(6, 1)))).toEqual(["plain"]);
+    expect(bucketsOf(effectivePool(snapshot, md(11, 5)))).toEqual(["halloween", "plain"]);
+  });
+
+  it("is excluded outside its window", async () => {
+    const { snapshot } = await setup();
+    expect(bucketsOf(effectivePool(snapshot, md(11, 1)))).toEqual(["normal"]);
+    expect(bucketsOf(effectivePool(snapshot, md(9, 30)))).toEqual(["normal"]);
+  });
+
+  it("joins the normal rotation during its window (both appear, alternating)", async () => {
+    const { env } = await setup();
+    expect(bucketsOf(effectivePool(await getRotationSnapshot(env, "frame"), md(10, 31)))).toEqual(["halloween", "normal"]);
+    const served: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const snapshot = await getRotationSnapshot(env, "frame");
+      const pending = peekPendingImage("frame", snapshot, md(10, 15))!;
+      served.push(pending.sourceDeviceKey);
+      await (await markServed(env, "frame", snapshot, pending))();
+    }
+    // Two eligible buckets: the never-twice-in-a-row rule makes them alternate.
+    for (let i = 1; i < served.length; i++) expect(served[i]).not.toBe(served[i - 1]);
+    expect(new Set(served)).toEqual(new Set(["normal", "halloween"]));
+  });
+
+  it("an active takeover bucket beats active mix-in buckets", async () => {
+    const t = makeEnv();
+    bucket(t.db, "normal");
+    bucket(t.db, "advent", [{ start_month: 12, start_day: 1, end_month: 12, end_day: 31 }]); // mix-in
+    bucket(t.db, "xmas", [CHRISTMAS], true);
+    images(t.db, "normal", 5);
+    images(t.db, "advent", 3);
+    images(t.db, "xmas", 3);
+    device(t.db, "frame", ["normal", "advent", "xmas"]);
+    const snapshot = await getRotationSnapshot(t.env, "frame");
+    expect(bucketsOf(effectivePool(snapshot, md(12, 10)))).toEqual(["advent", "normal"]);
+    expect(bucketsOf(effectivePool(snapshot, md(12, 25)))).toEqual(["xmas"]);
+    expect(bucketsOf(effectivePool(snapshot, md(1, 2)))).toEqual(["normal"]);
+  });
+
+  it("an empty active takeover bucket falls back to normal plus active mix-ins", async () => {
+    const t = makeEnv();
+    bucket(t.db, "normal");
+    bucket(t.db, "advent", [{ start_month: 12, start_day: 1, end_month: 12, end_day: 31 }]);
+    bucket(t.db, "xmas", [CHRISTMAS], true); // no images
+    images(t.db, "normal", 5);
+    images(t.db, "advent", 3);
+    device(t.db, "frame", ["normal", "advent", "xmas"]);
+    const snapshot = await getRotationSnapshot(t.env, "frame");
+    expect(bucketsOf(effectivePool(snapshot, md(12, 25)))).toEqual(["advent", "normal"]);
+  });
+});
+
+describe("rotationDate", () => {
+  it("skips the schedule lookup when no bucket has windows", async () => {
+    const t = makeEnv();
+    bucket(t.db, "normal");
+    images(t.db, "normal", 2);
+    device(t.db, "frame", ["normal"]);
+    const snapshot = await getRotationSnapshot(t.env, "frame");
+    const reads: string[] = [];
+    const spyEnv = {
+      ...t.env,
+      KV: { ...t.env.KV, get: async (k: string, type?: string) => (reads.push(k), (t.env.KV as any).get(k, type)) },
+    } as unknown as Env;
+    await rotationDate(spyEnv, "frame", snapshot);
+    expect(reads).toEqual([]);
+
+    t.db.prepare("UPDATE buckets SET date_windows = ? WHERE id = 'normal'").run(JSON.stringify([CHRISTMAS]));
+    await t.env.KV.delete("rotation:frame");
+    const dated = await getRotationSnapshot(t.env, "frame");
+    t.db.prepare("INSERT INTO schedule_overrides (target, timezone_offset_minutes, updated_at) VALUES ('frame', 600, 0)").run();
+    expect(await rotationDate(spyEnv, "frame", dated, Date.UTC(2026, 11, 31, 20))).toEqual(md(1, 1));
   });
 });
 
@@ -254,6 +351,14 @@ describe("PATCH /admin/buckets/:id date_windows", () => {
 
     const list = (await (await call("GET", "/admin/buckets")).json()) as { buckets: any[] };
     expect(list.buckets.find((b) => b.id === "b1").date_windows).toEqual([CHRISTMAS, NOVEMBER]);
+    expect(list.buckets.find((b) => b.id === "b1").date_takeover).toBe(false);
+
+    kv.set("rotation:frame", JSON.stringify({ images: [] }));
+    expect((await call("PATCH", "/admin/buckets/b1", { date_takeover: true })).status).toBe(200);
+    expect(kv.has("rotation:frame")).toBe(false);
+    const flagged = (await (await call("GET", "/admin/buckets")).json()) as { buckets: any[] };
+    expect(flagged.buckets.find((b) => b.id === "b1").date_takeover).toBe(true);
+    expect((await call("PATCH", "/admin/buckets/b1", { date_takeover: "yes" })).status).toBe(400);
 
     expect((await call("PATCH", "/admin/buckets/b1", { date_windows: [] })).status).toBe(200);
     expect(db.prepare("SELECT date_windows FROM buckets WHERE id = 'b1'").get()).toEqual({ date_windows: null });
@@ -281,6 +386,7 @@ describe("PATCH /admin/buckets/:id date_windows", () => {
     bucket(db, "b1");
     db.prepare("INSERT INTO bucket_shares (bucket_id, user_id, created_at) VALUES ('b1', 'other', 0)").run();
     expect((await call("PATCH", "/admin/buckets/b1", { date_windows: [CHRISTMAS] }, "other")).status).toBe(403);
+    expect((await call("PATCH", "/admin/buckets/b1", { date_takeover: true }, "other")).status).toBe(403);
     expect(db.prepare("SELECT date_windows FROM buckets WHERE id = 'b1'").get()).toEqual({ date_windows: null });
   });
 });

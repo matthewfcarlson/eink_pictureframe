@@ -91,7 +91,7 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
 
   app.get("/admin/buckets", requireAdmin, async (c) => {
     const rows = await c.env.DB.prepare(
-      `SELECT id, owner_id, label, created_at, key_version, is_public, public_key_raw, date_windows FROM buckets
+      `SELECT id, owner_id, label, created_at, key_version, is_public, public_key_raw, date_windows, date_takeover FROM buckets
        WHERE owner_id = ?1 OR id IN (SELECT bucket_id FROM bucket_shares WHERE user_id = ?1)
           OR is_public = 1
        ORDER BY created_at ASC`
@@ -106,6 +106,7 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
         is_public: number;
         public_key_raw: string | null;
         date_windows: string | null;
+        date_takeover: number;
       }>();
 
     // Each bucket's caller-specific wrapped key AT THE BUCKET'S CURRENT
@@ -136,6 +137,8 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
           public_key_raw: !key && row.is_public === 1 ? row.public_key_raw : null,
           // Date-bound bucket windows (migrations/0037_bucket_date_windows.sql); [] = shown all year.
           date_windows: parseStoredDateWindows(row.date_windows),
+          // Whether an active window takes over the frame (true) or mixes in (false).
+          date_takeover: row.date_takeover === 1,
         };
       })
     );
@@ -149,14 +152,15 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
   // bucket public just means also uploading that raw key here. At least one
   // of `label`/`is_public` must be present; either can be sent alone.
   // `date_windows` (owner-only, like rename) replaces the bucket's yearly date
-  // windows (lib/date-windows.ts); `[]` or null clears them. Validated before
-  // anything is written.
+  // windows (lib/date-windows.ts); `[]` or null clears them. `date_takeover`
+  // picks what an active window does: take over the frame, or mix in.
+  // Validated before anything is written.
   app.patch("/admin/buckets/:id", requireAdmin, async (c) => {
     const id = c.req.param("id");
     if (!id) return c.json({ error: "id is required" }, 400);
 
     const body = await c.req
-      .json<{ label?: string; is_public?: boolean; public_key_raw?: string; date_windows?: unknown }>()
+      .json<{ label?: string; is_public?: boolean; public_key_raw?: string; date_windows?: unknown; date_takeover?: unknown }>()
       .catch(() => ({}) as never);
     const label = body.label === undefined ? undefined : validateLabel(body.label, MAX_BUCKET_LABEL);
     if (body.label !== undefined && !label) {
@@ -168,8 +172,12 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
       if ("error" in parsed) return c.json({ error: parsed.error }, 400);
       dateWindows = parsed.windows;
     }
-    if (label === undefined && body.is_public === undefined && dateWindows === undefined) {
-      return c.json({ error: "label, is_public or date_windows is required" }, 400);
+    if (body.date_takeover !== undefined && typeof body.date_takeover !== "boolean") {
+      return c.json({ error: "date_takeover must be a boolean" }, 400);
+    }
+    const dateTakeover = body.date_takeover as boolean | undefined;
+    if (label === undefined && body.is_public === undefined && dateWindows === undefined && dateTakeover === undefined) {
+      return c.json({ error: "label, is_public, date_windows or date_takeover is required" }, 400);
     }
 
     const bucket = await c.env.DB.prepare("SELECT owner_id FROM buckets WHERE id = ?")
@@ -193,7 +201,12 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
       await c.env.DB.prepare("UPDATE buckets SET date_windows = ? WHERE id = ?")
         .bind(dateWindows.length > 0 ? JSON.stringify(dateWindows) : null, id)
         .run();
-      // Every subscribed frame's cached snapshot embeds the windows.
+    }
+    if (dateTakeover !== undefined) {
+      await c.env.DB.prepare("UPDATE buckets SET date_takeover = ? WHERE id = ?").bind(dateTakeover ? 1 : 0, id).run();
+    }
+    if (dateWindows !== undefined || dateTakeover !== undefined) {
+      // Every subscribed frame's cached snapshot embeds the windows and flag.
       await invalidateRotationCacheForBucketConsumers(c.env, id);
     }
 
@@ -239,7 +252,7 @@ export function registerAdminBucketRoutes(app: Hono<{ Bindings: Env }>) {
       }
     }
 
-    return c.json({ id, label: label ?? undefined, is_public: isPublic, date_windows: dateWindows });
+    return c.json({ id, label: label ?? undefined, is_public: isPublic, date_windows: dateWindows, date_takeover: dateTakeover });
   });
 
   app.delete("/admin/buckets/:id", requireAdmin, async (c) => {

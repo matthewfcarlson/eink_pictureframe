@@ -284,7 +284,7 @@ describe("getRotationSnapshot", () => {
       },
     } as unknown as Env["DB"];
     const env = { KV: kv, DB: db } as Env;
-    expect(await getRotationSnapshot(env, "device-1")).toEqual({ ...cached, bucketWindows: {} });
+    expect(await getRotationSnapshot(env, "device-1")).toEqual({ ...cached, bucketWindows: {}, takeoverBucketIds: [] });
   });
 
   it("tolerates a snapshot cached by the pre-random deploy (sequential cursor, no history)", async () => {
@@ -302,6 +302,7 @@ describe("getRotationSnapshot", () => {
       recentImageIds: [],
       images: [image("a"), image("b")],
       bucketWindows: {},
+      takeoverBucketIds: [],
     });
     expect(peekPendingImage("device-1", restored, TODAY)).not.toBeNull();
   });

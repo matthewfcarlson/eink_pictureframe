@@ -2,8 +2,9 @@
  * Date-bound buckets (migrations/0037_bucket_date_windows.sql): a bucket may
  * carry yearly-recurring, inclusive month/day windows ("Dec 24 - Dec 26",
  * "all of November", "Dec 31 - Jan 1"). Outside all of them the bucket offers
- * nothing; inside one it takes over the rotation of every frame subscribed to
- * it (lib/rotation.ts's effectivePool). Pure, and shared with the admin client
+ * nothing; inside one it either takes over or mixes into the rotation of every
+ * frame subscribed to it, per buckets.date_takeover (lib/rotation.ts's
+ * effectivePool). Pure, and shared with the admin client
  * for the pill text and its "active now" cue.
  */
 
