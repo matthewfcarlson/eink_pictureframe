@@ -20,9 +20,10 @@ import { hmacHex } from "./device-signature";
  *
  * Not covered: a response to an UNREGISTERED device (the Worker holds no secret
  * for it yet; those are the registration QR and plaintext by design), and 304s.
- * The key is the device secret, which an unregistered frame sends in the clear
- * over that same unvalidated TLS - so someone intercepting at provisioning time
- * could still forge. Certificate validation is the complementary fix.
+ * The key is the device secret, which an unregistered frame sends over that same
+ * TLS - unvalidated before firmware 0.5.8, so someone intercepting an older
+ * frame at provisioning time could still forge. 0.5.8+ validates the server's
+ * certificate, which closes that.
  */
 export const RESPONSE_SIGNATURE_HEADER = "X-Response-Signature";
 const PREFIX = "eink-resp-v1";

@@ -199,9 +199,10 @@ HMAC `X-Device-Nonce`/`X-Device-Signature`, see
 | `GET /firmware_bin` | OTA binary download |
 | `POST /crash_report` | crash/rollback reporting |
 
-**Response authentication** (`lib/response-signature.ts`). The frame doesn't
-validate certificates, so a network attacker could otherwise rewrite what the
-Worker says. For a *registered* device the Worker HMACs (device secret, bound
+**Response authentication** (`lib/response-signature.ts`). Firmware before
+0.5.8 doesn't validate certificates (see **TLS certificate validation** below),
+so a network attacker could otherwise rewrite what the Worker says; for 0.5.8+
+it's defence in depth. For a *registered* device the Worker HMACs (device secret, bound
 to the request's own nonce) the exact `/device_config` body
 (`X-Response-Signature`) and the `/image_packed` headers
 (device id, bucket, key version, encoding, image hash, length, `X-Body-Kind`
@@ -217,9 +218,34 @@ must be re-claimed through `/provision` — it no longer self-demotes to the
 "scan to register" QR on the first wake (covered by the e2e suite). Not covered: an
 *unregistered* frame (no secret server-side yet; it only ever shows the
 registration QR and uses just the clock), 304s, and the moment of claiming,
-when the secret is sent in the clear over the same unvalidated TLS —
-certificate validation is the complementary fix. Older firmware ignores the new
+when the secret is sent over the same TLS - unvalidated before 0.5.8, which
+certificate validation closes. Older firmware ignores the new
 headers, so the Worker stays compatible with 0.5.4 devices.
+
+**TLS certificate validation** (0.5.8+; `beginRequest()`/`caBundle()` in
+`device_app.h`). Every HTTPS request validates the chain and hostname against a
+root-CA bundle embedded in flash (`firmware/certs/ca_bundle.bin`, ~52 KB, via
+`board_build.embed_files`), built by `firmware/tools/gen_ca_bundle.mjs` from
+Mozilla's list (`certs/cacert.pem`, from curl.se) plus `certs/extra/`. The
+core's check (`esp_crt_bundle.c`) only looks up the *issuer of the last
+certificate the server sends*, so a dropped root can still be load-bearing:
+Cloudflare serves leaf -> WE1 -> GTS Root R4 **cross-signed by GlobalSign Root
+CA (R1)**, R1 left Mozilla's list, and the stock bundle refuses our own server.
+`certs/extra/globalsign-root-ca-r1.pem` (from macOS's system roots, SHA-256
+`EB:D4:10:40...1C:99`) fixes that. **After any bundle refresh run
+`node tools/gen_ca_bundle.mjs check [host]`** - it fetches the chain the frame
+is served (TLS 1.2, ECDHE) and repeats the ESP32's lookup; it must print OK.
+Dates aren't checked (mbedtls built without `MBEDTLS_HAVE_TIME_DATE`; the frame
+has no clock until `/device_config`). Not leaf/root pinning: Cloudflare rotates
+edge certs and may switch CA. **Risk:** if the served chain ever ends at an
+issuer not in a frame's bundle, that frame can't check in and so can't be
+updated - only USB recovers it. Refresh the bundle in releases now and then.
+A server whose chain doesn't end at a public root (self-signed self-hosting)
+is refused; the simulator uses libcurl's own TLS (and the e2e suite plain http),
+so none of this runs there. A newly-updated frame that can't validate rolls
+back to the previous firmware after 3 wakes (`OtaHealth`), and is offered the
+release again (no failed-version skip), so watch for repeated `rolled_back`
+reports.
 
 Firmware also sends `X-Battery-Voltage`, `X-Device-Board` (selects firmware
 target/image variant), and `X-Device-Sharing-Public-Key` (P-256, base64).
@@ -390,7 +416,9 @@ swap in a key it controls to get bucket keys wrapped for it. Re-claiming with a
 new secret (`POST /admin/devices`) resets the key and deletes the device's
 wraps. **Gap:** neither claim path (QR URL, BLE INFO) carries the key, so the
 first report is still trusted; real pinning needs the key delivered at claim
-time (firmware + BLE change). A device secret survives resale until the new
+time (firmware + BLE change). Certificate validation (0.5.8+) stops a network
+attacker from intercepting that first report; it doesn't help against someone
+who already has the MAC and secret. A device secret survives resale until the new
 owner re-claims it (reset flow rotates it).
 
 **Uploads vs rotation.** `POST /admin/images/upload` takes the `key_version` the
@@ -751,8 +779,9 @@ firmware downloads `/firmware_bin?version=X`, verifies SHA-256, flashes via
 `Update`, reboots. A failed/corrupt download aborts and leaves the running
 firmware untouched.
 
-**Signed releases.** The frame validates no TLS certificate (`setInsecure()`),
-so the transport can't vouch for a firmware binary — the signature does. CI
+**Signed releases.** Firmware before 0.5.8 validates no TLS certificate
+(`setInsecure()`), and a bundle is only as good as its roots, so the transport
+doesn't vouch for a firmware binary — the signature does. CI
 (`release-firmware.yml`, "Sign firmware") signs every asset with
 `firmware/tools/fw_sign.mjs` (ECDSA P-256/SHA-256 over
 `eink-fw-v1|<board>|<version>|<sha256>`, private key in the `OTA_SIGNING_KEY`

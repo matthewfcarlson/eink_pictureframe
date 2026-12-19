@@ -6,5 +6,6 @@
 // to satisfy device_app.h's beginRequest()/HTTPClient::begin() call shape.
 struct WiFiClientSecure {
     void setInsecure() {}
+    void setCACertBundle(const uint8_t *) {}
     void stop() {}
 };

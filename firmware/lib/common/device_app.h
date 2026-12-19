@@ -162,14 +162,23 @@ inline String getBaseURL(ConfigManager& configManager) {
 }
 
 /**
- * Starts an HTTP(S) request, choosing a plain or TLS transport based on config.
- * TLS certificate validation is intentionally skipped (setInsecure()): this still
- * encrypts traffic against passive eavesdropping, but does not authenticate the
- * server, so it does not protect against an active MITM. That tradeoff is accepted
- * for now to avoid depending on a CA bundle that may not build cleanly on this
- * platform/board without hardware access to verify; hardening to setCACert()/
- * setCACertBundle() is a follow-up, not a blocker for moving off plain HTTP.
+ * Root CAs for validating the server's certificate: Mozilla's list (via curl)
+ * plus the dropped roots a served chain still ends at, built by
+ * tools/gen_ca_bundle.mjs and embedded by platformio.ini's
+ * board_build.embed_files. The core's check only looks up the issuer of the
+ * *last* certificate the server sends, so Cloudflare's chain (leaf -> WE1 ->
+ * GTS Root R4 cross-signed by GlobalSign Root CA R1) needs R1 even though GTS
+ * Root R4 is in Mozilla's list - run `node tools/gen_ca_bundle.mjs check`
+ * after any bundle refresh. Not on the simulator (no ESP_PLATFORM): libcurl
+ * does its own TLS there, and the e2e suite uses plain http anyway.
  */
+#if defined(ESP_PLATFORM)
+extern const uint8_t eink_ca_bundle_start[] asm("_binary_certs_ca_bundle_bin_start");
+inline const uint8_t* caBundle() { return eink_ca_bundle_start; }
+#else
+inline const uint8_t* caBundle() { return nullptr; }
+#endif
+
 /**
  * One TLS connection shared by /device_config and /image_packed, so a normal
  * wake pays for one handshake instead of two: HTTPClient::end() leaves the
@@ -196,9 +205,22 @@ inline void closeSharedConnection() {
     sharedSecureClient().stop();
 }
 
+/**
+ * Starts an HTTP(S) request, choosing a plain or TLS transport based on config.
+ * HTTPS validates the server's certificate chain and hostname against
+ * caBundle() (since 0.5.8; earlier firmware used setInsecure()). mbedtls here
+ * is built without MBEDTLS_HAVE_TIME_DATE, so validity dates aren't checked -
+ * deliberate: the frame only learns the time from /device_config, and has no
+ * clock after a power-on or brownout. A server whose chain doesn't end at a
+ * bundled root (a self-signed self-hosted Worker, a CA dropped from the
+ * bundle) is refused: every request fails, and a frame that just updated
+ * rolls back after 3 wakes (OtaHealth). Every TLS client in the firmware goes
+ * through here - keep it that way, and never call setInsecure(): the core
+ * checks the insecure flag first, and setCACertBundle() doesn't clear it.
+ */
 inline bool beginRequest(HTTPClient& http, WiFiClientSecure& secureClient, ConfigManager& configManager, const String& url) {
     if (configManager.getUseHttps()) {
-        secureClient.setInsecure();
+        secureClient.setCACertBundle(caBundle());
         return http.begin(secureClient, url);
     }
     return http.begin(url);

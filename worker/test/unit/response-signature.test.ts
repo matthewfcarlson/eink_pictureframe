@@ -8,8 +8,8 @@ import {
 } from "../../src/lib/response-signature";
 
 /**
- * The frame validates no TLS certificate, so these signatures are what make a
- * response trustworthy. The tests pin the exact signed text because the firmware
+ * Firmware before 0.5.8 validates no TLS certificate, so for those frames these
+ * signatures are what make a response trustworthy. The tests pin the exact signed text because the firmware
  * (device_app.h's verifyConfigResponse/verifyImageResponse) rebuilds the same
  * string by hand - drift on either side means every frame rejects every response.
  */
