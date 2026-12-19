@@ -228,7 +228,7 @@ export function renderAdminPage(): string {
       <p class="hint hint-block">Devices on the "stable" channel run the newest full release below for their own board; "beta" devices also get releases still marked "beta only" (published on GitHub as pre-releases). Promote one by un-marking it as a pre-release on GitHub, then sync.</p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Board</th><th>Version</th><th>Tag</th><th>Channel</th><th>Size</th><th>SHA-256</th><th>Synced</th></tr></thead>
+          <thead><tr><th>Board</th><th>Version</th><th>Tag</th><th>Channel</th><th>SHA-256</th><th>Synced</th></tr></thead>
           <tbody id="firmware-releases-table"></tbody>
         </table>
       </div>

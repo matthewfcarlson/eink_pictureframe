@@ -3111,12 +3111,11 @@ function renderFirmwareReleasesTable(releases: any[]) {
         "<td><code>" + escapeHtml(r.version) + "</code></td>" +
         "<td>" + escapeHtml(r.tag) + "</td>" +
         "<td>" + (r.prerelease ? '<span class="pill">beta only</span>' : "stable") + "</td>" +
-        "<td>" + Math.round(r.size_bytes / 1024) + " KB</td>" +
         "<td><code>" + escapeHtml(r.sha256.slice(0, 12)) + "&hellip;</code></td>" +
         "<td>" + new Date(r.created_at * 1000).toLocaleString() + "</td>" +
         "</tr>"
       ).join("")
-    : '<tr><td colspan="7" class="hint">No releases synced yet.</td></tr>';
+    : '<tr><td colspan="6" class="hint">No releases synced yet.</td></tr>';
 }
 
 function renderFirmwareTargetsTable(targets: any[]) {
