@@ -1,6 +1,8 @@
 import type { Env, ImageMeta, RotationSnapshot } from "../types";
 import { kvKeys } from "./kv-keys";
 import { resolveImageBoard, type BoardId } from "./media-constants";
+import { isAnyDateWindowActive, localMonthDay, parseStoredDateWindows, type DateWindow, type MonthDay } from "./date-windows";
+import { resolveScheduleConfig } from "./schedule";
 
 /** How many served image ids we keep around per device. The pick only ever
  *  consults the newest recentWindow(imageCount) of them; the rest are kept so
@@ -74,6 +76,7 @@ async function loadSnapshotFromD1(env: Env, deviceKey: string): Promise<Rotation
   const board = resolveImageBoard(device?.board);
   const perBucketImages = await Promise.all(bucketIds.map((bucketId) => loadImagesForKey(env, bucketId, board)));
   const images = perBucketImages.flat().sort((a, b) => a.filename.localeCompare(b.filename));
+  const { bucketWindows, takeoverBucketIds } = await loadBucketWindows(env, deviceKey);
 
   const stateRow = await env.DB.prepare(
     `SELECT last_returned, last_bucket_id, recent_image_ids FROM rotation_state WHERE device_key = ?`
@@ -86,7 +89,93 @@ async function loadSnapshotFromD1(env: Env, deviceKey: string): Promise<Rotation
     lastBucketId: stateRow?.last_bucket_id ?? null,
     recentImageIds: parseRecentImageIds(stateRow?.recent_image_ids),
     images,
+    bucketWindows,
+    takeoverBucketIds,
   };
+}
+
+/** Date windows of the device's date-bound subscribed buckets (only those
+ *  with at least one window), and which of those take over the frame while
+ *  active. Cached in the snapshot *unfiltered*: which of them is active is
+ *  decided at pick time (effectivePool), since the KV snapshot has no TTL and
+ *  would otherwise go stale at midnight. A takeover flag on a bucket with no
+ *  windows is ignored. */
+async function loadBucketWindows(
+  env: Env,
+  deviceKey: string
+): Promise<{ bucketWindows: Record<string, DateWindow[]>; takeoverBucketIds: string[] }> {
+  const rows = await env.DB.prepare(
+    `SELECT b.id AS id, b.date_windows AS date_windows, b.date_takeover AS date_takeover FROM buckets b
+     JOIN device_buckets db ON db.bucket_id = b.id
+     WHERE db.device_mac = ? AND b.date_windows IS NOT NULL
+     ORDER BY b.id`
+  )
+    .bind(deviceKey)
+    .all<{ id: string; date_windows: string | null; date_takeover: number | null }>();
+  const bucketWindows: Record<string, DateWindow[]> = {};
+  const takeoverBucketIds: string[] = [];
+  for (const row of rows.results) {
+    const windows = parseStoredDateWindows(row.date_windows);
+    if (windows.length === 0) continue;
+    bucketWindows[row.id] = windows;
+    if (row.date_takeover) takeoverBucketIds.push(row.id);
+  }
+  return { bucketWindows, takeoverBucketIds };
+}
+
+/**
+ * The device's local calendar date "now", from its schedule override's
+ * timezone_offset_minutes (UTC if it has none — a schedule set only over BLE
+ * isn't reported to the Worker). /hash, /current and /image_packed all resolve
+ * it here so they agree on which date-bound buckets are active.
+ */
+export async function deviceLocalDate(env: Env, deviceKey: string, nowMs: number = Date.now()): Promise<MonthDay> {
+  const { config } = await resolveScheduleConfig(env, deviceKey);
+  return localMonthDay(nowMs, config.timezone_offset_minutes ?? 0);
+}
+
+/** Any fixed date: effectivePool never reads it for a snapshot with no
+ *  date-bound buckets. */
+const DATE_IRRELEVANT: MonthDay = { month: 1, day: 1 };
+
+/** The date to pass to peekPendingImage: deviceLocalDate, but skipping the
+ *  schedule lookup on the hot path when none of the frame's buckets has
+ *  windows (the pick then doesn't depend on the date at all). */
+export async function rotationDate(
+  env: Env,
+  deviceKey: string,
+  snapshot: RotationSnapshot,
+  nowMs: number = Date.now()
+): Promise<MonthDay> {
+  if (Object.keys(snapshot.bucketWindows ?? {}).length === 0) return DATE_IRRELEVANT;
+  return deviceLocalDate(env, deviceKey, nowMs);
+}
+
+/**
+ * The images rotation may draw from on `today`:
+ *  - a date-bound bucket outside all its windows offers nothing;
+ *  - an active "takeover" bucket (buckets.date_takeover) that has an image for
+ *    this board wins outright: only the active takeover buckets are offered
+ *    (several share), pausing normal and mix-in buckets;
+ *  - otherwise the normal (window-less) buckets plus the active "mix-in"
+ *    date-bound buckets, which just join the usual rotation for their dates.
+ *    So an active but empty takeover bucket falls back here, not to "no images".
+ * Pure and order-preserving, so the seeded pick stays deterministic.
+ */
+export function effectivePool(snapshot: RotationSnapshot, today: MonthDay): ImageMeta[] {
+  const windows = snapshot.bucketWindows ?? {};
+  if (Object.keys(windows).length === 0) return snapshot.images;
+  const takeover = new Set(snapshot.takeoverBucketIds ?? []);
+  const activeTakeover: ImageMeta[] = [];
+  const mixed: ImageMeta[] = [];
+  for (const img of snapshot.images) {
+    const w = windows[img.sourceDeviceKey];
+    if (!w) mixed.push(img);
+    else if (!isAnyDateWindowActive(today, w)) continue;
+    else if (takeover.has(img.sourceDeviceKey)) activeTakeover.push(img);
+    else mixed.push(img);
+  }
+  return activeTakeover.length > 0 ? activeTakeover : mixed;
 }
 
 export async function getRotationSnapshot(env: Env, deviceKey: string): Promise<RotationSnapshot> {
@@ -100,6 +189,8 @@ export async function getRotationSnapshot(env: Env, deviceKey: string): Promise<
       lastBucketId: cached.lastBucketId ?? null,
       recentImageIds: cached.recentImageIds ?? [],
       images: cached.images ?? [],
+      bucketWindows: cached.bucketWindows ?? {},
+      takeoverBucketIds: cached.takeoverBucketIds ?? [],
     };
   }
 
@@ -195,7 +286,12 @@ function pickWeightedBucket(pools: ImageMeta[][], roll: number): ImageMeta[] {
  *  - Within the chosen bucket, images inside the recency window are skipped, so
  *    the same photo doesn't come back around immediately.
  */
-export function peekPendingImage(deviceKey: string, snapshot: RotationSnapshot): ImageMeta | null {
+export function peekPendingImage(deviceKey: string, fullSnapshot: RotationSnapshot, today: MonthDay): ImageMeta | null {
+  // Everything below (seed, recency window, bucket alternation) works on the
+  // pool offered today, never on the whole snapshot: a 3-photo holiday bucket
+  // next to 200 normal photos must size its recency window from 3, or every
+  // pick would be "recent" and could repeat the last one forever.
+  const snapshot: RotationSnapshot = { ...fullSnapshot, images: effectivePool(fullSnapshot, today) };
   if (snapshot.images.length === 0) return null;
 
   // Insertion order follows snapshot.images (filename-sorted), so bucket order
@@ -228,6 +324,8 @@ export function peekPendingImage(deviceKey: string, snapshot: RotationSnapshot):
  * Record a successful /image_packed response, which is what makes the next
  * peekPendingImage() pick something else (there's no cursor to bump — the pick
  * is derived from this state).
+ * `snapshot` must be the full one from getRotationSnapshot (not a filtered
+ * pool): it's written back to KV as-is.
  * Writes KV synchronously (the hot-path source of truth) and returns a thunk the
  * caller should pass to ctx.waitUntil() to mirror the change into D1 asynchronously.
  */

@@ -2,7 +2,7 @@ import type { Hono } from "hono";
 import type { Env } from "../types";
 import { normalizeMac } from "../lib/mac";
 import { requireAdmin } from "../lib/admin-middleware";
-import { getRotationSnapshot, peekPendingImage } from "../lib/rotation";
+import { rotationDate, getRotationSnapshot, peekPendingImage } from "../lib/rotation";
 import { resolveScheduleConfig } from "../lib/schedule";
 
 /** GET /current — human/debug status endpoint, callable with an admin API key.
@@ -12,7 +12,7 @@ import { resolveScheduleConfig } from "../lib/schedule";
  *  server (filenames, battery, schedule) to anyone, see migrations/0009_bucket_ownership.sql. */
 async function buildDeviceStatus(env: Env, deviceKey: string) {
   const snapshot = await getRotationSnapshot(env, deviceKey);
-  const pending = peekPendingImage(deviceKey, snapshot);
+  const pending = peekPendingImage(deviceKey, snapshot, await rotationDate(env, deviceKey, snapshot));
   const { config, source } = await resolveScheduleConfig(env, deviceKey);
   const deviceRow = await env.DB.prepare(
     "SELECT last_battery_voltage, last_battery_at FROM devices WHERE mac = ?"

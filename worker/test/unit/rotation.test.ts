@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { getRotationSnapshot, markServed, peekPendingImage } from "../../src/lib/rotation";
 import type { Env, ImageMeta, RotationSnapshot } from "../../src/types";
 
+/** No date-bound buckets in these tests, so the date never matters. */
+const TODAY = { month: 6, day: 15 };
+
 function image(id: string, bucket = "device-1"): ImageMeta {
   return {
     id,
@@ -37,7 +40,7 @@ async function serveMany(deviceKey: string, initial: RotationSnapshot, count: nu
   let current = initial;
   const served: ImageMeta[] = [];
   for (let i = 0; i < count; i++) {
-    const pending = peekPendingImage(deviceKey, current);
+    const pending = peekPendingImage(deviceKey, current, TODAY);
     expect(pending).not.toBeNull();
     served.push(pending!);
     await markServed(env, deviceKey, current, pending!);
@@ -48,20 +51,20 @@ async function serveMany(deviceKey: string, initial: RotationSnapshot, count: nu
 
 describe("peekPendingImage", () => {
   it("returns null for an empty rotation", () => {
-    expect(peekPendingImage("device-1", snapshot([]))).toBeNull();
+    expect(peekPendingImage("device-1", snapshot([]), TODAY)).toBeNull();
   });
 
   it("returns the only image of a single-image rotation, repeatedly", () => {
     const single = snapshot([image("a")], { lastReturned: "a", lastBucketId: "device-1", recentImageIds: ["a"] });
-    expect(peekPendingImage("device-1", single)).toEqual(image("a"));
+    expect(peekPendingImage("device-1", single, TODAY)).toEqual(image("a"));
   });
 
   it("is stable for a given snapshot — /hash and the /image_packed after it must agree", () => {
     const images = [image("a", "bucket-a"), image("b", "bucket-b"), image("c", "bucket-c")];
     const state = snapshot(images, { lastReturned: "a", lastBucketId: "bucket-a", recentImageIds: ["a"] });
-    const first = peekPendingImage("device-1", state);
-    expect(peekPendingImage("device-1", state)).toEqual(first);
-    expect(peekPendingImage("device-1", { ...state, images: [...images] })).toEqual(first);
+    const first = peekPendingImage("device-1", state, TODAY);
+    expect(peekPendingImage("device-1", state, TODAY)).toEqual(first);
+    expect(peekPendingImage("device-1", { ...state, images: [...images] }, TODAY)).toEqual(first);
   });
 
   it("never picks from the bucket just served when another bucket has images", () => {
@@ -72,7 +75,7 @@ describe("peekPendingImage", () => {
       image("b0", "bucket-b"),
     ];
     for (const lastBucketId of ["bucket-a", "bucket-b"]) {
-      const pending = peekPendingImage("device-1", snapshot(images, { lastBucketId }));
+      const pending = peekPendingImage("device-1", snapshot(images, { lastBucketId }), TODAY);
       expect(pending!.sourceDeviceKey).not.toBe(lastBucketId);
     }
   });
@@ -90,7 +93,7 @@ describe("peekPendingImage", () => {
     const counts: Record<string, number> = {};
     const trials = 2000;
     for (let i = 0; i < trials; i++) {
-      const bucket = peekPendingImage(`device-${i}`, state)!.sourceDeviceKey;
+      const bucket = peekPendingImage(`device-${i}`, state, TODAY)!.sourceDeviceKey;
       counts[bucket] = (counts[bucket] ?? 0) + 1;
     }
     expect(counts["bucket-b"]).toBeUndefined();
@@ -110,7 +113,7 @@ describe("peekPendingImage", () => {
     let art = 0;
     const trials = 1000;
     for (let i = 0; i < trials; i++) {
-      if (peekPendingImage(`device-${i}`, state)!.sourceDeviceKey === "art") art++;
+      if (peekPendingImage(`device-${i}`, state, TODAY)!.sourceDeviceKey === "art") art++;
     }
     expect(art / trials).toBeGreaterThan(0.14);
     expect(art / trials).toBeLessThan(0.26);
@@ -118,29 +121,29 @@ describe("peekPendingImage", () => {
 
   it("still serves the last-served bucket when it is the only one with images", () => {
     const images = [image("a"), image("b")];
-    const pending = peekPendingImage("device-1", snapshot(images, { lastBucketId: "device-1" }));
+    const pending = peekPendingImage("device-1", snapshot(images, { lastBucketId: "device-1" }), TODAY);
     expect(pending!.sourceDeviceKey).toBe("device-1");
   });
 
   it("prefers images outside the recency window", () => {
     // Window is floor(4 / 2) = 2, so 'a' and 'b' are off the table.
     const images = [image("a"), image("b"), image("c"), image("d")];
-    const pending = peekPendingImage("device-1", snapshot(images, { recentImageIds: ["a", "b"] }));
+    const pending = peekPendingImage("device-1", snapshot(images, { recentImageIds: ["a", "b"] }), TODAY);
     expect(["c", "d"]).toContain(pending!.id);
   });
 
   it("only honours the newest recentWindow() entries, not the whole stored history", () => {
     // Two images -> window of 1: 'a' is excluded, the older 'b' is fair game again.
     const images = [image("a"), image("b")];
-    const pending = peekPendingImage("device-1", snapshot(images, { recentImageIds: ["a", "b"] }));
+    const pending = peekPendingImage("device-1", snapshot(images, { recentImageIds: ["a", "b"] }), TODAY);
     expect(pending!.id).toBe("b");
   });
 
   it("gives two devices sharing the same buckets and state different picks", () => {
     const images = Array.from({ length: 8 }, (_, i) => image(`i${i}`));
     const shared = snapshot(images);
-    const a = peekPendingImage("aa:aa:aa:aa:aa:aa", shared);
-    const b = peekPendingImage("bb:bb:bb:bb:bb:bb", shared);
+    const a = peekPendingImage("aa:aa:aa:aa:aa:aa", shared, TODAY);
+    const b = peekPendingImage("bb:bb:bb:bb:bb:bb", shared, TODAY);
     expect(a!.id).not.toBe(b!.id);
   });
 });
@@ -281,7 +284,7 @@ describe("getRotationSnapshot", () => {
       },
     } as unknown as Env["DB"];
     const env = { KV: kv, DB: db } as Env;
-    expect(await getRotationSnapshot(env, "device-1")).toEqual(cached);
+    expect(await getRotationSnapshot(env, "device-1")).toEqual({ ...cached, bucketWindows: {}, takeoverBucketIds: [] });
   });
 
   it("tolerates a snapshot cached by the pre-random deploy (sequential cursor, no history)", async () => {
@@ -298,8 +301,10 @@ describe("getRotationSnapshot", () => {
       lastBucketId: null,
       recentImageIds: [],
       images: [image("a"), image("b")],
+      bucketWindows: {},
+      takeoverBucketIds: [],
     });
-    expect(peekPendingImage("device-1", restored)).not.toBeNull();
+    expect(peekPendingImage("device-1", restored, TODAY)).not.toBeNull();
   });
 
   it("rebuilds from D1 (merging every subscribed bucket, sorted by filename) on a KV miss and re-seeds the cache", async () => {
@@ -308,6 +313,7 @@ describe("getRotationSnapshot", () => {
       prepare: (sql: string) => ({
         bind: (..._args: unknown[]) => ({
           all: async () => {
+            if (sql.includes("date_windows")) return { results: [] }; // no date-bound buckets
             if (sql.includes("FROM device_buckets")) {
               return { results: [{ bucket_id: "bucket-a" }, { bucket_id: "bucket-b" }] };
             }

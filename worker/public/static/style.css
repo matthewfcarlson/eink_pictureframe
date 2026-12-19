@@ -555,6 +555,9 @@ tbody tr:hover { background: var(--surface-2); }
   flex: none;
 }
 .bucket-rename-btn { flex: none; }
+.bucket-date-pills { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 12px; }
+.date-window-pick { display: flex; gap: 6px; }
+.date-window-pick select:last-child { flex: 0 0 5em; }
 
 /* ---------- lightbox ---------- */
 

@@ -43,6 +43,15 @@ import { makeCroppedSourceJpeg, makeThumbnailJpeg } from "./thumbnail";
 import { renderDisplayPreview } from "./display-preview";
 import { localKeystoreGet, localKeystoreSet } from "./keystore";
 import { computeSharingKeyProof, type SharingKeyProofPurpose } from "../lib/sharing-key-proof";
+import {
+  MAX_DATE_WINDOWS,
+  MONTH_LONG,
+  daysInMonth,
+  formatDateWindow,
+  isInDateWindow,
+  type DateWindow,
+  type MonthDay,
+} from "../lib/date-windows";
 
 const KEY_STORAGE = "eink_admin_api_key";
 // Set by renderClaimBanner() from ?secret= when arriving via a device's QR scan;
@@ -1607,6 +1616,180 @@ function outdatedPipelineBadge(img: any): string {
   return '<span class="photo-tile-outdated" title="' + escapeHtml(title) + '" aria-label="' + escapeHtml(title) + '">&#8635;</span>';
 }
 
+// ---- Date-bound buckets (migrations/0037_bucket_date_windows.sql) ----
+
+/** Today by this browser's clock — only for the "showing now" cue; each frame
+ *  decides by its own schedule's UTC offset (lib/rotation.ts's deviceLocalDate). */
+function browserToday(): MonthDay {
+  const now = new Date();
+  return { month: now.getMonth() + 1, day: now.getDate() };
+}
+
+function bucketDateWindows(bucket: any): DateWindow[] {
+  return Array.isArray(bucket.date_windows) ? bucket.date_windows : [];
+}
+
+function dateWindowPillTitle(takeover: boolean): string {
+  return (
+    "Only shown on these dates each year. " +
+    (takeover
+      ? "While it's showing, this bucket takes over the frames it's assigned to (their other buckets pause). "
+      : "While it's showing, it's mixed in with the frames' other photos. ") +
+    "\"Showing now\" goes by this browser's date; each frame uses its own time zone."
+  );
+}
+
+/** One pill per window, green while it's active today. Shown to everyone who
+ *  can see the bucket, not just the owner. */
+function dateWindowPillsHtml(bucket: any): string {
+  const windows = bucketDateWindows(bucket);
+  if (windows.length === 0) return "";
+  const today = browserToday();
+  const takeover = !!bucket.date_takeover;
+  return (
+    '<div class="bucket-date-pills">' +
+    windows
+      .map((w) => {
+        const active = isInDateWindow(today, w);
+        return (
+          '<span class="pill' + (active ? " green" : "") + '" title="' + escapeHtml(dateWindowPillTitle(takeover)) + '">' +
+          escapeHtml(formatDateWindow(w)) + (takeover ? " &middot; takes over" : "") + (active ? " &middot; showing now" : "") +
+          "</span>"
+        );
+      })
+      .join("") +
+    "</div>"
+  );
+}
+
+function monthOptionsHtml(selected: number): string {
+  return MONTH_LONG.map(
+    (name, i) => '<option value="' + (i + 1) + '"' + (i + 1 === selected ? " selected" : "") + ">" + escapeHtml(name) + "</option>"
+  ).join("");
+}
+
+function dayOptionsHtml(month: number, selected: number): string {
+  let html = "";
+  for (let d = 1; d <= daysInMonth(month); d++) {
+    html += '<option value="' + d + '"' + (d === selected ? " selected" : "") + ">" + d + "</option>";
+  }
+  return html;
+}
+
+/** Owner-only "Show on dates" editor. Picking a start month selects that whole
+ *  month (1st to last day), so "all of November" is one choice; narrow it
+ *  down with the day pickers. */
+function dateWindowsSectionHtml(bucket: any): string {
+  const windows = bucketDateWindows(bucket);
+  const id = escapeHtml(bucket.id);
+  const month = browserToday().month;
+  const list = windows.length
+    ? '<ul class="collab-list">' +
+      windows
+        .map(
+          (w, i) =>
+            "<li>" + escapeHtml(formatDateWindow(w)) +
+            ' <button class="ghost sm" onclick="removeDateWindow(' + jsArg(bucket.id) + ", " + i + ')">Remove</button></li>'
+        )
+        .join("") +
+      "</ul>"
+    : '<p class="hint">Shown all year.</p>';
+  const addForm =
+    windows.length >= MAX_DATE_WINDOWS
+      ? '<p class="hint">At most ' + MAX_DATE_WINDOWS + " date ranges per bucket.</p>"
+      : '<div class="inline-form date-window-form" style="margin-top:8px;">' +
+          '<div class="row"><label for="dw-sm-' + id + '">From</label>' +
+            '<div class="date-window-pick">' +
+              '<select id="dw-sm-' + id + '" aria-label="Start month" onchange="onDateWindowMonthChange(' + jsArg(bucket.id) + ', \'start\')">' + monthOptionsHtml(month) + "</select>" +
+              '<select id="dw-sd-' + id + '" aria-label="Start day">' + dayOptionsHtml(month, 1) + "</select>" +
+            "</div></div>" +
+          '<div class="row"><label for="dw-em-' + id + '">To</label>' +
+            '<div class="date-window-pick">' +
+              '<select id="dw-em-' + id + '" aria-label="End month" onchange="onDateWindowMonthChange(' + jsArg(bucket.id) + ', \'end\')">' + monthOptionsHtml(month) + "</select>" +
+              '<select id="dw-ed-' + id + '" aria-label="End day">' + dayOptionsHtml(month, daysInMonth(month)) + "</select>" +
+            "</div></div>" +
+          '<button class="ghost sm" onclick="addDateWindow(' + jsArg(bucket.id) + ')">Add dates</button>' +
+        "</div>";
+  return (
+    '<h4 style="margin-top:18px;">Show on dates</h4>' +
+    '<p class="hint hint-block">Limit this bucket to certain dates each year, like Dec 24 &ndash; Dec 26 or all of October. ' +
+      "Outside them it's skipped. Each frame goes by the time zone in its schedule, or UTC if it has none.</p>" +
+    list +
+    addForm +
+    '<div class="row checkbox-row" style="margin-top:10px;">' +
+      '<input type="checkbox" id="dw-to-' + id + '"' + (bucket.date_takeover ? " checked" : "") +
+        ' onchange="setDateTakeover(' + jsArg(bucket.id) + ', this.checked)">' +
+      '<label for="dw-to-' + id + '" style="margin:0;">Take over the frame during these dates</label>' +
+    "</div>" +
+    '<p class="hint">On: frames show only this bucket (and any other bucket taking over) while its dates are on, unless it has no photos for that frame. ' +
+      "Off: mixed in with your other photos.</p>"
+  );
+}
+
+function onDateWindowMonthChange(bucketId: string, which: "start" | "end") {
+  const startMonth = el<HTMLSelectElement>("dw-sm-" + bucketId);
+  const endMonth = el<HTMLSelectElement>("dw-em-" + bucketId);
+  if (which === "start") {
+    // A new start month selects that whole month.
+    const m = Number(startMonth.value);
+    el<HTMLSelectElement>("dw-sd-" + bucketId).innerHTML = dayOptionsHtml(m, 1);
+    endMonth.value = String(m);
+  }
+  const em = Number(endMonth.value);
+  el<HTMLSelectElement>("dw-ed-" + bucketId).innerHTML = dayOptionsHtml(em, daysInMonth(em));
+}
+(window as any).onDateWindowMonthChange = onDateWindowMonthChange;
+
+async function saveDateWindows(bucketId: string, windows: DateWindow[]) {
+  try {
+    await apiFetch("/admin/buckets/" + encodeURIComponent(bucketId), {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ date_windows: windows }),
+    });
+    await renderApp();
+  } catch (err: any) {
+    showMessage("app-message", "Failed to update the bucket's dates: " + err.message, "error");
+  }
+}
+
+async function setDateTakeover(bucketId: string, takeover: boolean) {
+  try {
+    await apiFetch("/admin/buckets/" + encodeURIComponent(bucketId), {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ date_takeover: takeover }),
+    });
+    await renderApp();
+  } catch (err: any) {
+    showMessage("app-message", "Failed to update the bucket's dates: " + err.message, "error");
+  }
+}
+(window as any).setDateTakeover = setDateTakeover;
+
+async function addDateWindow(bucketId: string) {
+  const bucket = allBucketsCache.find((b) => b.id === bucketId);
+  if (!bucket) return;
+  const range: DateWindow = {
+    start_month: Number(el<HTMLSelectElement>("dw-sm-" + bucketId).value),
+    start_day: Number(el<HTMLSelectElement>("dw-sd-" + bucketId).value),
+    end_month: Number(el<HTMLSelectElement>("dw-em-" + bucketId).value),
+    end_day: Number(el<HTMLSelectElement>("dw-ed-" + bucketId).value),
+  };
+  await saveDateWindows(bucketId, [...bucketDateWindows(bucket), range]);
+}
+(window as any).addDateWindow = addDateWindow;
+
+async function removeDateWindow(bucketId: string, index: number) {
+  const bucket = allBucketsCache.find((b) => b.id === bucketId);
+  if (!bucket) return;
+  await saveDateWindows(
+    bucketId,
+    bucketDateWindows(bucket).filter((_, i) => i !== index)
+  );
+}
+(window as any).removeDateWindow = removeDateWindow;
+
 function bucketCardHtml(bucket: any, images: any[], collaborators: any[], rotation: any | null): string {
   const canWrite = bucketHasWriteAccess(bucket);
   const tiles = images
@@ -1691,7 +1874,8 @@ function bucketCardHtml(bucket: any, images: any[], collaborators: any[], rotati
   const isSharedWithMe = !isOwnedShareable && canWrite;
 
   const ownerSection = isOwnedShareable
-    ? '<h4 style="margin-top:18px;">Sharing</h4>' +
+    ? dateWindowsSectionHtml(bucket) +
+      '<h4 style="margin-top:18px;">Sharing</h4>' +
       collabList +
       '<div class="inline-form" style="margin-top:8px;">' +
         '<button class="ghost sm" onclick="createBucketInvite(' + jsArg(bucket.id) + ')">Get invite link</button>' +
@@ -1726,7 +1910,8 @@ function bucketCardHtml(bucket: any, images: any[], collaborators: any[], rotati
         sharedPill +
         '<span class="pill blue">' + images.length + (images.length === 1 ? " photo" : " photos") + "</span>" +
       "</div>" +
-    "</div>";
+    "</div>" +
+    dateWindowPillsHtml(bucket);
 
   const expanded = expandedBuckets.has(bucket.id);
   return (
