@@ -3,6 +3,7 @@ import { resolveImageBoard, type Env } from "../../types";
 import { normalizeMac } from "../../lib/mac";
 import { invalidateDeviceCache } from "../../lib/auth-device";
 import { invalidateFirmwareTargetCache, setFirmwareChannel } from "../../lib/firmware-target";
+import { invalidateScheduleCache } from "../../lib/schedule";
 import { getRotationSnapshot, invalidateRotationCache } from "../../lib/rotation";
 import { getThumbnailCiphertextB64 } from "../../lib/image-store";
 import { requireAdmin } from "../../lib/admin-middleware";
@@ -401,13 +402,20 @@ export function registerAdminDeviceRoutes(app: Hono<{ Bindings: Env }>) {
     if (row.user_id !== c.var.user.id) return c.json({ error: "Forbidden" }, 403);
 
     await c.env.DB.batch([
+      c.env.DB.prepare("DELETE FROM crash_reports WHERE device_mac = ?").bind(mac),
       c.env.DB.prepare("DELETE FROM device_buckets WHERE device_mac = ?").bind(mac),
       c.env.DB.prepare("DELETE FROM bucket_keys WHERE principal_type = 'device' AND principal_id = ?").bind(mac),
       c.env.DB.prepare("DELETE FROM firmware_targets WHERE target = ?").bind(mac),
+      c.env.DB.prepare("DELETE FROM schedule_overrides WHERE target = ?").bind(mac),
+      c.env.DB.prepare("DELETE FROM rotation_state WHERE device_key = ?").bind(mac),
       c.env.DB.prepare("DELETE FROM devices WHERE mac = ?").bind(mac),
     ]);
-    await invalidateDeviceCache(c.env, mac);
-    await invalidateFirmwareTargetCache(c.env, mac);
+    await Promise.all([
+      invalidateDeviceCache(c.env, mac),
+      invalidateFirmwareTargetCache(c.env, mac),
+      invalidateScheduleCache(c.env, mac),
+      invalidateRotationCache(c.env, mac),
+    ]);
     return c.json({ deleted: mac });
   });
 }
